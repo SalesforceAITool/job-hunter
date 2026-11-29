@@ -192,12 +192,21 @@ def _first_use(conn, addr, now_iso):
     return v
 
 
-def _sent_since(conn, addr, hours) -> int:
-    """Messages this account handed to Gmail in the last `hours` (rolling window, as Gmail counts them)."""
+LIMIT_REQUEUE = "Gmail limit notice%"     # followups puts a send Gmail accepted then refused back in the outbox
+
+
+def _sent_since(conn, addr, hours, kinds=None) -> int:
+    """Messages this account handed to Gmail in the last `hours` (rolling window, as Gmail counts them).
+    29 Nov: a send Gmail accepted and then answered with a limit notice goes back to the outbox (queued=1) but Gmail
+    still counted it - leaving those out let the app think 11 were sent when Gmail saw ~20, and Gmail paused us."""
     since = (db.now() - timedelta(hours=hours)).replace(microsecond=0).isoformat()
-    rows = conn.execute("SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND COALESCE(queued,0)=0 AND"
-                        " status IN ('sent','bounced','sending') AND sent_at>=?",
-                        (_norm(addr), since[:10])).fetchall()
+    sql = ("SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND"
+           " (COALESCE(queued,0)=0 OR COALESCE(error,'') LIKE ?) AND status IN ('sent','bounced','sending') AND sent_at>=?")
+    args = [_norm(addr), LIMIT_REQUEUE, since[:10]]
+    if kinds:
+        sql += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+        args += list(kinds)
+    rows = conn.execute(sql, args).fetchall()
     cut = db.parse_ts(since).timestamp()
     return sum(1 for r in rows if db.parse_ts(r[0]) and db.parse_ts(r[0]).timestamp() >= cut)
 
