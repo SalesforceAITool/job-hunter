@@ -221,6 +221,16 @@ def sent_last_hour(conn, addr) -> int:
     return _sent_since(conn, addr, 1)
 
 
+def nudges_today(conn, addr) -> int:
+    return _sent_since(conn, addr, 24, kinds=("nudge1", "nudge2"))
+
+
+def nudge_room(conn, cfg, acct) -> bool:
+    """29 Nov: 18 queued nudges would take a young account's whole 12/24 h quota for 1.5 days, and posts/agencies
+    (which only start while an account can send) never got a slot for new first emails. Nudges get half."""
+    return nudges_today(conn, acct["address"]) < max(1, daily_cap(conn, cfg, acct) // 2)
+
+
 def last_send(conn, addr=None) -> float:
     k = "mail_last:" + (_norm(addr) if addr else "*")
     try:

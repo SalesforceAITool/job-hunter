@@ -86,6 +86,9 @@ def tick(conn, cfg, now=None, send_fn=None) -> dict:
             if row["kind"] == "initial":
                 break                    # no account for new mail now; nudges may still have theirs free
             continue
+        if row["kind"] != "initial" and not sendguard.nudge_room(conn, cfg, acct):
+            last_why = "%s: follow-ups used their half of today's quota (rest kept for new emails)" % acct["address"]
+            continue
         return _send_one(conn, cfg, row, acct, now, send_fn)
     return {"waiting": last_why or "no account free right now"}
 
