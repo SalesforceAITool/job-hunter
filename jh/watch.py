@@ -616,9 +616,21 @@ class Watcher:
         hour = time.localtime(now).tm_hour if local_hour is None else local_hour
         if ag.get("auto", True) and cap > 0 and int(ag.get("start_hour", 13)) <= hour < int(ag.get("end_hour", 24)) \
                 and now >= self.state.get("next_agencies", 0) and now >= self.state.get("next_ai", 0):
-            self.state["next_agencies"] = now + 60 * int(ag.get("every_min") or 120)
-            if agency_emails_today(conn) < cap and not over_budget(conn) and self.can_send(conn, cfg):
+            # 29 Nov: the 2 h wait was set before the checks, so every blocked check (Gmail paused / at its cap)
+            # cost 2 h and agencies never found a free slot in 3 days; blocked -> look again in 15 min, say why once
+            why = ("daily cap reached" if agency_emails_today(conn) >= cap else "AI budget used up" if over_budget(conn)
+                   else "" if self.can_send(conn, cfg) else "no Gmail account can send right now")
+            if not why:
+                self.state["next_agencies"] = now + 60 * int(ag.get("every_min") or 120)
+                self.state.pop("agencies_wait", None)
                 return self._start(conn, "agencies", lanes=["agencies"])
+            self.state["next_agencies"] = now + 60 * int(ag.get("retry_min") or 15)
+            if self.state.get("agencies_wait") != why:
+                self.state["agencies_wait"] = why
+                try:
+                    events.emit(conn, None, "agencies", "step", "Agency pitches waiting: %s" % why, "info")
+                except Exception as e:
+                    log.warning("agencies wait note: %s", e)
         return None
 
     def linkedin_safe(self) -> bool:

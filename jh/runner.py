@@ -614,7 +614,7 @@ def _run_main(run_id, trigger, cfg, db_path, stop):
                 _skip_lane(emit, "outreach", "no source lane selected", results, "info")
             # agencies only when ticked (never part of the default full run)
             if sel is None or "agencies" not in sel:
-                _skip_lane(emit, "agencies", "only runs when you tick Agencies", results, "info")
+                _skip_lane(emit, "agencies", "runs by itself in UK/US hours (or when you tick Agencies)", results, "info")
             elif stop.is_set():
                 _skip_lane(emit, "agencies", "run stopped", results, "info")
             else:
