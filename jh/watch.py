@@ -597,11 +597,26 @@ class Watcher:
                         % (errors[0], self.state["backoff"]), "warn")
         return new
 
-    def can_send(self, conn, cfg):
+    def agency_reserve(self, conn, cfg) -> int:
+        """30 Nov: posts emails (mostly India) used the whole 12-a-day Gmail cap by 02:30 IST, so the 13:00 agency
+        pitches (outside India) found no slot for 3 days. Posts leave agencies.reserve slots (default 4) free while
+        agencies run by themselves and have not reached their own daily cap. The cap itself is unchanged."""
+        ag = (cfg or {}).get("agencies") or {}
+        if not ag.get("auto", True) or int(ag.get("daily_cap") or 0) <= 0:
+            return 0
+        try:
+            if agency_emails_today(conn) >= int(ag.get("daily_cap") or 0):
+                return 0
+        except Exception as e:
+            log.warning("agency reserve: %s", e)
+        r = ag.get("reserve", 4)
+        return max(0, min(10, int(r))) if isinstance(r, (int, float)) and not isinstance(r, bool) else 4
+
+    def can_send(self, conn, cfg, reserve=0):
         """Some Gmail account can send today (27 Nov: no AI money on pitches that would wait a day in the outbox)."""
         from . import sendguard
         try:
-            return sendguard.any_account_free(conn, cfg)
+            return sendguard.any_account_free(conn, cfg, reserve=reserve)
         except Exception as e:
             log.warning("send check: %s", e)
             return True
@@ -720,7 +735,7 @@ class Watcher:
             lanes = [x for x in lanes if x != "posts"]          # 28 Nov: posts used its share of today's AI budget
             if not lanes:
                 return None
-        if "posts" in lanes and not self.can_send(conn, config.load()):
+        if "posts" in lanes and not self.can_send(conn, config.load(), reserve=self.agency_reserve(conn, config.load())):
             lanes = [x for x in lanes if x != "posts"]          # posts only lead to emails: wait while Gmail is paused
             if not lanes:
                 return None

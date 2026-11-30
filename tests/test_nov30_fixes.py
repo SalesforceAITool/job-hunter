@@ -9,7 +9,7 @@ import time
 import unittest
 
 from test_backend_helpers import TempData
-from jh import config, db, watch
+from jh import config, db, sendguard, watch
 
 
 class PostsIntervalTests(TempData, unittest.TestCase):
@@ -57,6 +57,39 @@ class EasyApplyTitleTests(unittest.TestCase):
                   "Salesforce Business Partner, Customer Ops", "Salesforce Development Manager",
                   "Salesforce Developer (Hybrid)", "Account Executive"):
             self.assertFalse(watch.ea_title_ok(t), t)
+
+
+class AgencyReserveTests(TempData, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.conn = db.connect()
+        self.cfg = config.load()
+        self.cfg["email"] = dict(self.cfg.get("email") or {}, backend="smtp", address="me@example.com", app_password="test-only",
+                                 daily_cap=12)
+
+    def tearDown(self):
+        self.conn.close()
+        super().tearDown()
+
+    def test_reserve_keeps_slots(self):
+        orig = sendguard.sent_today
+        try:
+            sendguard.sent_today = lambda conn, addr: 9
+            accts = sendguard.accounts(self.cfg)
+            if not accts:
+                self.skipTest("no account in test config")
+            self.assertTrue(sendguard.any_account_free(self.conn, self.cfg))
+            self.assertFalse(sendguard.any_account_free(self.conn, self.cfg, reserve=4))
+            self.assertTrue(sendguard.any_account_free(self.conn, self.cfg, reserve=2))
+        finally:
+            sendguard.sent_today = orig
+
+    def test_posts_reserve_only_while_agencies_have_work(self):
+        w = watch.Watcher(None, start_run=lambda trig, **k: 1, probe_fetch=lambda u: (200, ""), sleep=lambda s: None)
+        cfg = dict(self.cfg, agencies=dict(self.cfg.get("agencies") or {}, auto=True, daily_cap=15, reserve=4))
+        self.assertEqual(w.agency_reserve(self.conn, cfg), 4)
+        cfg["agencies"]["auto"] = False
+        self.assertEqual(w.agency_reserve(self.conn, cfg), 0)
 
 
 if __name__ == "__main__":

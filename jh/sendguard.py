@@ -447,11 +447,12 @@ def fix_limit_bounces_again(conn) -> int:
     return n
 
 
-def any_account_free(conn, cfg, now=None) -> bool:
-    """Some account could send today (not paused, under its daily cap) - spacing ignored."""
+def any_account_free(conn, cfg, now=None, reserve=0) -> bool:
+    """Some account could send today (not paused, under its daily cap less `reserve` slots kept for another lane)."""
     now = time.time() if now is None else now
     for a in accounts(cfg):
-        if paused_until(conn, a["address"]) <= now and sent_today(conn, a["address"]) < daily_cap(conn, cfg, a):
+        if paused_until(conn, a["address"]) <= now and \
+                sent_today(conn, a["address"]) < daily_cap(conn, cfg, a) - max(0, int(reserve or 0)):
             return True
     return ((cfg or {}).get("email") or {}).get("backend") == "file"
 
