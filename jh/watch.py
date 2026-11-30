@@ -138,6 +138,20 @@ def title_ok(title: str) -> bool:
     return bool(TITLE_OK.search(title or "")) and not TITLE_BAD.search(title or "")
 
 
+# 30 Nov: the public Easy Apply list queued 29 jobs since 29 Nov and the AI skipped every one; half of them on the
+# title alone (architect, product/project manager, VP/head of, analyst, administrator, consultant without "developer",
+# "Onsite"/"Hybrid" in the title). Only for that no-AI queue: other callers keep title_ok (their screening is separate).
+EA_DEV = re.compile(r"develop(er|ers)\b|engineer|\bdev\b|programmer|technical lead|tech lead", re.I)
+EA_BAD = re.compile(r"architect|product (manager|owner)|project manager|program manager|development manager|"
+                    r"vice president|\bvp\b|head of|director|business analyst|administrator|\badmin\b|"
+                    r"on-?site|hybrid", re.I)
+
+
+def ea_title_ok(title: str) -> bool:
+    t = title or ""
+    return title_ok(t) and bool(EA_DEV.search(t)) and not EA_BAD.search(t)
+
+
 # --------------------------------------------------------------------------- seen store
 
 def record_cards(conn, region: str, cards: list) -> list:
@@ -150,6 +164,8 @@ def record_cards(conn, region: str, cards: list) -> list:
         status, reason = "queued", None
         if not title_ok(c["title"]):
             status, reason = "ignored", "not a Salesforce technical title"
+        elif not ea_title_ok(c["title"]):
+            status, reason = "ignored", "not a developer title (architect/manager/analyst/admin/onsite)"
         elif known_job(conn, c["ext_id"]):
             status, reason = "known", "already in Job Hunter"
         elif c["company"] and dedupe.job_contacted(conn, c["company"], c["title"]):

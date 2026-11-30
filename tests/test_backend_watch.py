@@ -119,8 +119,8 @@ class WatcherTests(TempData, unittest.TestCase):
         trig, kw = self.runs.calls[0]
         self.assertEqual(trig, "watch")
         self.assertEqual(kw["lanes"], ["easy_apply"])
-        self.assertEqual([t["url"] for t in kw["targets"]],
-                         ["https://www.linkedin.com/jobs/view/4480001111/", "https://www.linkedin.com/jobs/view/4480004444/"])
+        # 30 Nov: J4 "Salesforce CPQ Consultant" has no developer word -> ignored without AI (the AI always skipped those)
+        self.assertEqual([t["url"] for t in kw["targets"]], ["https://www.linkedin.com/jobs/view/4480001111/"])
         self.assertEqual(kw["regions"], ["us"])
         # next tick: not due yet, nothing queued -> no new run, no fetch
         n = len(self.fetched)
@@ -130,7 +130,7 @@ class WatcherTests(TempData, unittest.TestCase):
         self.assertIsNone(w.tick(now=1000 + 601))
         self.assertEqual(len(self.runs.calls), 1)
         st = w.status()
-        self.assertEqual(st["found_today"], 2)
+        self.assertEqual(st["found_today"], 1)
         self.assertEqual({r["status"] for r in st["recent"]}, {"sent"})
         evs = [r["type"] for r in self.conn.execute("SELECT type FROM events WHERE lane='watch'")]
         self.assertIn("watch_found", evs)

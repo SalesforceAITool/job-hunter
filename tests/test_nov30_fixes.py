@@ -43,5 +43,21 @@ class PostsIntervalTests(TempData, unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
 
+class EasyApplyTitleTests(unittest.TestCase):
+    def test_developer_titles_pass(self):
+        for t in ("Salesforce Developer", "Senior Salesforce Engineer", "Sr/Lead Mulesoft Developer@ Remote",
+                  "Salesforce nCino Consultant / Developer", "Senior Salesforce Dev (R$ 14K/month CLT)",
+                  "Salesforce Technical Lead", "Senior Salesforce Developer - Agentforce"):
+            self.assertTrue(watch.ea_title_ok(t), t)
+
+    def test_titles_the_ai_always_skipped_are_dropped_free(self):
+        for t in ("Salesforce Architect", "Salesforce Solutions Architect(FSC)", "Lead Product Manager, Salesforce",
+                  "Vice President Head of Salesforce Practice", "Business Analyst / Project Manager - Salesforce",
+                  "Senior Salesforce Administrator", "Sr Salesforce Developer - Onsite", "Salesforce Consultant",
+                  "Salesforce Business Partner, Customer Ops", "Salesforce Development Manager",
+                  "Salesforce Developer (Hybrid)", "Account Executive"):
+            self.assertFalse(watch.ea_title_ok(t), t)
+
+
 if __name__ == "__main__":
     unittest.main()
