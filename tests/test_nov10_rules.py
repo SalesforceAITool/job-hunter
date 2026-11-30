@@ -95,7 +95,9 @@ class CycleTests(TempData, unittest.TestCase):
             self.assertEqual([(t, k["lanes"]) for t, k in calls][-1], ("auto", ["followups"]))
             w.tick(now + 400)
             self.assertEqual(len(calls), 2)                    # LinkedIn not before 10 minutes, follow-ups not again
-            w.tick(now + 601)
+            w.tick(now + 601)                                  # 30 Nov: posts keep their 30-min interval
+            self.assertEqual(len(calls), 2)
+            w.tick(now + 1801)
             self.assertEqual(calls[-1][0], "li_fast")
         finally:
             runner.is_running = orig

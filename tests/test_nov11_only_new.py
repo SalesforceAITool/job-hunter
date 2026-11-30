@@ -50,6 +50,7 @@ class OnlyNewEasyApplyTests(TempData, unittest.TestCase):
 
     def tick(self, t):
         self.w.state["next_li_fast"] = 0
+        self.w.state["next_posts"] = 0          # these tests are about Easy Apply; the posts interval has its own test
         return self.w.li_fast_tick(self.conn, t, local_hour=12)
 
     def test_new_jobs_go_to_the_ai_once(self):

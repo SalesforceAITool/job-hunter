@@ -712,6 +712,14 @@ class Watcher:
             targets, lanes = self.easy_apply_targets(conn, lf, regions, lanes, now)
             if not lanes:
                 return None                                     # nothing new anywhere: no AI run, no tokens
+        # 30 Nov: posts rode along every li_fast cycle (10 min): 32 runs, $18.59, 0 emails by 11:40 IST, and its budget
+        # share was gone before US working hours. Posts keep their own watch.posts_interval_min (default 30).
+        if "posts" in lanes and now < float(self.state.get("next_posts") or 0):
+            lanes = [x for x in lanes if x != "posts"]
+            if not lanes:
+                return None
+        if "posts" in lanes:
+            self.state["next_posts"] = now + 60 * int(self.cfg().get("posts_interval_min") or 30)
         if not self.state.get("no_jobboard") and not config.load().get("focus_linkedin"):
             try:
                 from . import jobboard
