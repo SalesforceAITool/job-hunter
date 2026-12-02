@@ -39,13 +39,31 @@ def pending(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM emails WHERE status='sending' AND COALESCE(queued,0)=1").fetchone()[0]
 
 
+# A queued nudge whose contact or job already got a human reply (or was told to stop) must not go out.
+_REPLIED_NUDGE = ("e.kind<>'initial' AND (COALESCE((SELECT stop_nudges FROM contacts WHERE id=e.contact_id),0)=1"
+                  " OR EXISTS (SELECT 1 FROM replies r WHERE r.kind IN ('reply','inbound')"
+                  " AND (r.contact_id=e.contact_id OR (e.job_id IS NOT NULL AND r.job_id=e.job_id))))")
+
+
+def cancel_replied(conn) -> int:
+    """Nudges queued before the recruiter answered (or before stop_nudges) leave the outbox (2 Dec: Wynwood said no
+    on 30 Nov, its nudge was still queued)."""
+    return conn.execute("UPDATE emails SET status='cancelled', queued=0, error='reply received - nudge not sent'"
+                        " WHERE status='sending' AND COALESCE(queued,0)=1 AND id IN (SELECT e.id FROM emails e WHERE "
+                        + _REPLIED_NUDGE + ")").rowcount
+
+
 def pending_rows(conn, limit=30):
+    """First emails first, then outside-India threads (Akshay's goal), then India; oldest first inside each."""
     now = db.now_iso()
     return conn.execute(
         "SELECT e.*, c.email AS to_addr, c.name AS contact_name, j.company, j.role FROM emails e"
         " JOIN contacts c ON c.id=e.contact_id LEFT JOIN jobs j ON j.id=e.job_id"
         " WHERE e.status='sending' AND COALESCE(e.queued,0)=1 AND (e.next_try IS NULL OR e.next_try<=?)"
-        " ORDER BY CASE WHEN e.kind='initial' THEN 0 ELSE 1 END, e.id LIMIT ?", (now, limit)).fetchall()
+        " AND NOT (" + _REPLIED_NUDGE + ")"
+        " ORDER BY CASE WHEN e.kind='initial' THEN 0 ELSE 1 END,"
+        " CASE WHEN COALESCE(j.source,'')='linkedin_india' OR lower(COALESCE(j.location,'')) LIKE '%india%'"
+        " THEN 1 ELSE 0 END, e.id LIMIT ?", (now, limit)).fetchall()
 
 
 def _label(row):
@@ -65,11 +83,21 @@ def requeue_limit_failures(conn, days=4) -> int:
     return n
 
 
+def fail_stranded(conn) -> int:
+    """Rows Gmail refused with 5.4.5 before the outbox existed (10-11 Nov) sat at 'sending' with queued=0: never sent,
+    yet dedupe counted those recruiters as contacted for ever. Mark them failed so they can be contacted again."""
+    day_ago = (db.now() - timedelta(days=1)).replace(microsecond=0).isoformat()
+    return conn.execute("UPDATE emails SET status='failed' WHERE status='sending' AND COALESCE(queued,0)=0 AND sent_at<?"
+                        " AND (error LIKE '%5.4.5%' OR error LIKE '%sending limit%')", (day_ago,)).rowcount
+
+
 def tick(conn, cfg, now=None, send_fn=None) -> dict:
     """Send at most one queued message. -> {"sent": email_id} | {"waiting": reason} | {} (nothing queued)."""
     now = time.time() if now is None else now
     send_fn = send_fn or mailer.send
     requeue_limit_failures(conn)
+    fail_stranded(conn)
+    cancel_replied(conn)
     rows = pending_rows(conn)
     if not rows:
         return {}
