@@ -22,7 +22,9 @@ ACTION = ("interview", "call_request", "assessment", "info_request")
 
 _REJECT = re.compile(r"unfortunately|not (?:be )?moving forward|decided to (?:move|proceed|go) (?:forward )?with other|"
                      r"position has been (?:filled|closed)|regret to inform|not (?:a )?(?:right )?fit|will not be progressing|"
-                     r"not selected|no longer (?:open|considering)", re.I)
+                     r"not selected|no longer (?:open|considering)|(?:a )?(?:better|stronger|closer) (?:fit|match)|"
+                     r"applications? from other (?:candidates|applicants)|decided not to (?:proceed|move forward)|"
+                     r"(?:pursue|proceed with|go with) other (?:candidates|applicants)", re.I)
 _INTERVIEW = re.compile(r"\binterview(?:s|ing)?\b(?!\s+(?:prep|tips))|invite you to (?:a|an|the)\s+(?:call|meeting|discussion)|"
                         r"calendly\.com|teams\.microsoft\.com/l/meetup|zoom\.us/j/|meet\.google\.com|"
                         r"(?:schedule|book|pick) (?:a |your )?(?:time|slot)|time slots?|next round|technical round|"
