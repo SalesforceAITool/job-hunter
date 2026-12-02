@@ -39,7 +39,9 @@ SEED_BOARDS = [("greenhouse", "neuraflash"), ("greenhouse", "litmos"), ("greenho
                ("workable", "two95-international-inc-3"), ("workable", "devsinc-17"),
                # 27 Nov (market research): foreign companies with "Salesforce Developer - India (remote)" roles
                ("lever", "thinkahead"), ("lever", "jumpcloud"), ("greenhouse", "chainguard"), ("lever", "3pillarglobal"),
-               ("workable", "alongside-team")]
+               ("workable", "alongside-team"),
+               # 2 Dec (market scan, API checked live): UK/IE games company, "Salesforce Engineer II (Contract)" remote India
+               ("workable", "keywords-intl1")]
 
 _REMOTE = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere|distributed|home[- ]based|virtual", re.I)
 _OPEN = re.compile(r"\bindia\b|anywhere|worldwide|world-wide|global|\bapac\b|asia|international|any location|"
