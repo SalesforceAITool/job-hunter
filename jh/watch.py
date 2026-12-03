@@ -836,7 +836,9 @@ class Watcher:
                 ok += 1
                 new += record_cards(conn, region, parse_guest_html(text))
             else:
-                errs.append("%s: HTTP %s" % (region, st or (text or "")[:60]))
+                # the gate's own "paused" answer is not a request to LinkedIn: log it apart from a real 429
+                paused = st == 429 and str(text or "").startswith("LinkedIn paused")
+                errs.append("%s: %s" % (region, "paused" if paused else "HTTP %s" % (st or (text or "")[:60])))
         self.state["probe"] = {"at": db.now_iso(), "ok": bool(ok), "new": len(new), "window_h": round(window / 3600, 1),
                                "errors": errs[:3]}
         if not ok:

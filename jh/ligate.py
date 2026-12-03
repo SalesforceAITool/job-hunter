@@ -2,7 +2,8 @@
 
 Watch mode, the LinkedIn pre-screen and the Job board all go through `get()`, so together they never hit LinkedIn
 faster than one request every MIN_GAP seconds, and one "slow down" answer (HTTP 429 / 999 / 403) pauses all of
-them: 15 min, then 30, then 60 on repeated strikes. The pause is saved in app_meta, so restarting the app does not
+them: 15 min, then 30, 60, 120, 240 on repeated strikes (a good answer only clears the strikes once LinkedIn has
+been quiet for STRIKE_MEMORY_S). The pause is saved in app_meta, so restarting the app does not
 reset it. Tests inject their own fetchers and never come here.
 """
 import os
@@ -12,11 +13,14 @@ import time
 from . import db
 
 MIN_GAP = 4.0          # 2.5 s still drew a 429 when a run and the board hit LinkedIn together
-COOLDOWN_MIN = (15, 30, 60)
+# 3 Dec: the public list answered 429 about 2 probes in 3 for 5 days, and every good answer in between reset the
+# ladder, so it never paused for more than 30 min. Longer steps, and strikes are remembered for 4 h.
+COOLDOWN_MIN = (15, 30, 60, 120, 240)
+STRIKE_MEMORY_S = 4 * 3600
 LIMIT_CODES = (429, 999, 403)
 
 _lock = threading.Lock()
-_st = {"last": 0.0, "until": None, "strikes": 0}
+_st = {"last": 0.0, "until": None, "strikes": 0, "struck_at": None}
 
 
 def _meta(key, value=None):
@@ -58,22 +62,36 @@ def cooling() -> bool:
     return cooling_until() > 0
 
 
+def _struck_at() -> float:
+    if _st["struck_at"] is None:
+        try:
+            _st["struck_at"] = float(_meta("li_struck_at") or 0)
+        except (TypeError, ValueError):
+            _st["struck_at"] = 0.0
+    return _st["struck_at"]
+
+
 def strike(code=429):
-    """LinkedIn said slow down: pause every LinkedIn request for 15 / 30 / 60 minutes."""
+    """LinkedIn said slow down: pause every LinkedIn request for 15 / 30 / 60 / 120 / 240 minutes."""
+    cooling_until()                                      # load saved strikes after a restart
     with _lock:
         _st["strikes"] = min(len(COOLDOWN_MIN), (_st["strikes"] or 0) + 1)
         _st["until"] = time.time() + 60 * COOLDOWN_MIN[_st["strikes"] - 1]
-        until, strikes = _st["until"], _st["strikes"]
+        _st["struck_at"] = time.time()
+        until, strikes, at = _st["until"], _st["strikes"], _st["struck_at"]
     _meta("li_cooldown_until", until)
     _meta("li_strikes", strikes)
+    _meta("li_struck_at", at)
 
 
 def _ok():
+    """A good answer clears the strikes only when the last one is older than STRIKE_MEMORY_S."""
     with _lock:
         had = _st["strikes"]
+        if not had or time.time() - _struck_at() < STRIKE_MEMORY_S:
+            return
         _st["strikes"] = 0
-    if had:
-        _meta("li_strikes", 0)
+    _meta("li_strikes", 0)
 
 
 def probe_on() -> bool:
