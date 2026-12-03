@@ -347,6 +347,18 @@ def _original(conn, mb, t):
     return found["message_id"], ini.get("subject") or found.get("subject") or ""
 
 
+MIN_NUDGE_GAP = timedelta(hours=24)
+
+
+def _too_soon(t: dict, today: date) -> bool:
+    """True while our last email in this thread is less than MIN_NUDGE_GAP old (clock time on `today`)."""
+    sent = [e.get("sent_at") for e in t.get("emails") or [] if e.get("status") in ("sent", "bounced")]
+    last = db.parse_ts(max([x for x in sent if x] or [t.get("sent_at") or ""]) or None)
+    if not last:
+        return False
+    return datetime.combine(today, db.now().timetz()) - last < MIN_NUDGE_GAP
+
+
 def run_followups(conn, run_id, cfg, emit_fn=None, stop_event=None, today=None) -> dict:
     """Check bounces and replies in EVERY Gmail inbox Job Hunter can read, then send (or queue) due nudges — each from
     the account that sent the first email of its thread. emit_fn(lane, type, message, level, data)."""
@@ -433,6 +445,10 @@ def run_followups(conn, run_id, cfg, emit_fn=None, stop_event=None, today=None) 
     by_sender = {}
     for t in threads:
         if not t["next_followup"] or t["next_followup"] > today:
+            continue
+        # 3 Dec: "1 business day" was a calendar date, so first emails sent at 16:00 got nudge 1 queued at 00:14 the
+        # same night (8 h later), using up the 12-a-day Gmail slots. A nudge now waits >= 24 h after our last email.
+        if _too_soon(t, today):
             continue
         # someone else on this job already answered (HR replied -> don't chase the manager)
         if conn.execute("SELECT 1 FROM jobs WHERE id=? AND status='replied'", (t["job_id"],)).fetchone():
