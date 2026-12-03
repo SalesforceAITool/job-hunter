@@ -40,7 +40,11 @@ _INFO = re.compile(r"(?:share|send|attach) (?:me |us )?(?:your )?(?:updated |lat
                    r"(?:hourly|bill|pay) rate|\bw-?2\b|\bc2c\b|\b1099\b|relocat|(?:share|send|provide) (?:the )?(?:below |following )?details|"
                    r"(?:are|r) you (?:open|available|comfortable|willing)|please confirm|let me know (?:if|your)", re.I)
 _ACK = re.compile(r"thank(?:s| you) for (?:applying|your application|your interest)|application (?:has been )?received|"
-                  r"we(?:'ve| have) received your application|received your application", re.I)
+                  r"we(?:'ve|’ve| have) received your (?:job )?application|received your (?:job )?application|"
+                  # 3 Dec: INDI Staffing's "We've received your job application - Next Steps ... Thank you for submitting
+                  # your application via LinkedIn. We've forwarded your details to our clients" was stored as a reply
+                  r"thank(?:s| you) for submitting your application|forwarded your (?:details|profile|resume|cv) to",
+                  re.I)
 
 
 def classify(subject, text) -> str:
