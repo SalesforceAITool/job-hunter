@@ -558,6 +558,9 @@ def _mark_limit(conn, cfg, acct, b, emit, counts, streak=False):
         sendguard.pause(conn, acct["address"], (until_s - db.now().timestamp()) / 3600.0,
                         "Gmail limit notice: " + (b.get("subject") or ""))
     counts["limit_notices"] = counts.get("limit_notices", 0) + 1
+    cap = sendguard.cut_cap_after_limit(conn, acct["address"], when)
+    if cap:
+        counts["cap_now"] = cap
     if not addr:
         return
     # the message that hit the limit: sent from this account to this address within 15 minutes before the notice

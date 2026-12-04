@@ -248,10 +248,88 @@ def mark_sent(conn, addr, now=None):
 def daily_cap(conn, cfg, acct) -> int:
     o = opts(cfg)
     if acct.get("daily_cap"):
-        return int(acct["daily_cap"])
-    first = db.parse_ts(_first_use(conn, acct["address"], db.now_iso()))
-    young = first and (db.now() - first).days < int(o["warmup_days"])
-    return int(o["warmup_daily"] if young else o["per_account_daily"])
+        base = int(acct["daily_cap"])
+    else:
+        first = db.parse_ts(_first_use(conn, acct["address"], db.now_iso()))
+        young = first and (db.now() - first).days < int(o["warmup_days"])
+        base = int(o["warmup_daily"] if young else o["per_account_daily"])
+    cut = cap_cut(conn, acct["address"])
+    return min(base, cut) if cut else base
+
+
+# ------------------------------------------------------------------ adaptive cap after a Gmail limit notice
+# 4 Dec review: Gmail refused the 12th send in 24 h on 3 Dec (after 11) and the 7th on 30 Nov, while the app allowed
+# 12 - and the warm-up ended on 4 Dec, which would have raised the cap to 25. Each refused attempt is a strike on the
+# account. After a limit notice the account's cap becomes what Gmail actually accepted in the 24 h before it, minus
+# one, for CAPCUT_DAYS. Only the first notice of a lockout sets it (later notices in the same lockout see fewer
+# sends only because old ones aged out of the window).
+CAPCUT_DAYS = 7
+CAPCUT_MIN = 3
+
+
+def accepted_before(conn, addr, when) -> int:
+    """Sends Gmail accepted from this account in the 24 h before `when` (a datetime); attempts it refused with a
+    limit notice (put back in the outbox) are left out."""
+    lo = (when - timedelta(hours=24)).replace(microsecond=0)
+    hi = (when - timedelta(minutes=1)).replace(microsecond=0)
+    rows = conn.execute("SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND status IN ('sent','bounced')"
+                        " AND COALESCE(error,'') NOT LIKE ? AND sent_at>=?",
+                        (_norm(addr), LIMIT_REQUEUE, lo.isoformat()[:10])).fetchall()
+    n = 0
+    for (t,) in rows:
+        ts = db.parse_ts(t)
+        if ts and lo.timestamp() <= ts.timestamp() <= hi.timestamp():
+            n += 1
+    return n
+
+
+def _capcut_get(conn, addr):
+    try:
+        v = json.loads(_get(conn, "mail_capcut:" + _norm(addr), "") or "null")
+        return v if isinstance(v, dict) else None
+    except ValueError:
+        return None
+
+
+def cut_cap_after_limit(conn, addr, when) -> int:
+    """A Gmail limit notice dated `when` (datetime): lower this account's cap to what Gmail accepted, for
+    CAPCUT_DAYS. Returns the cap now in force (0 = unchanged)."""
+    now_s = db.now().timestamp()
+    cur = _capcut_get(conn, addr)
+    if cur and when.timestamp() - float(cur.get("set", 0)) < 24 * 3600 and float(cur.get("until", 0)) > now_s:
+        return int(cur.get("cap") or 0)                    # same lockout: the first notice decided
+    cap = max(CAPCUT_MIN, accepted_before(conn, addr, when) - 1)
+    if cur and float(cur.get("until", 0)) > now_s:
+        cap = min(cap, int(cur.get("cap") or cap) + 1)     # a repeat inside the cut window never raises it much
+    until = when.timestamp() + CAPCUT_DAYS * 86400
+    if until <= now_s:
+        return 0
+    _set(conn, "mail_capcut:" + _norm(addr), json.dumps({"cap": cap, "set": when.timestamp(), "until": until}))
+    log.info("Gmail limit notice for %s: daily cap lowered to %d until %s", addr, cap,
+             time.strftime("%d %b", time.localtime(until)))
+    return cap
+
+
+def cap_cut(conn, addr):
+    """The lowered cap in force for this account, or None. First call after the 4 Dec deploy: derive it from the
+    limit notices already stored in the last CAPCUT_DAYS (once)."""
+    cur = _capcut_get(conn, addr)
+    if cur is None and not _get(conn, "mail_capcut_init:" + _norm(addr)):
+        _set(conn, "mail_capcut_init:" + _norm(addr), db.now_iso())
+        since = (db.now() - timedelta(days=CAPCUT_DAYS)).replace(microsecond=0).isoformat()
+        rows = conn.execute("SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND COALESCE(error,'') LIKE ?"
+                            " AND sent_at>=? ORDER BY sent_at", (_norm(addr), LIMIT_REQUEUE, since[:10])).fetchall()
+        last_lock = None
+        for (t,) in rows:
+            ts = db.parse_ts(t)
+            if ts and (last_lock is None or ts.timestamp() - last_lock.timestamp() >= 24 * 3600):
+                last_lock = ts                              # the first refused send of the latest lockout
+        if last_lock:
+            cut_cap_after_limit(conn, addr, last_lock)
+        cur = _capcut_get(conn, addr)
+    if cur and float(cur.get("until", 0)) > db.now().timestamp():
+        return int(cur.get("cap") or 0) or None
+    return None
 
 
 def status(conn, cfg, now=None) -> list:
