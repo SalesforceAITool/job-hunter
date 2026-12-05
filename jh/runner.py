@@ -222,6 +222,15 @@ def _run_ai_lane(engine, lane, run_id, cfg, emit, stop, db_path, results, starte
         emit(lane, "error", "Lane crashed: %s" % extra["error"], "error", {"traceback": traceback.format_exc()[-2000:]})
     if stop.is_set() and status == "done":
         status = "stopped"
+    try:      # 5 Dec: the locked Job Hunter Chrome was not open after a reboot; stop paying for runs that can't start
+        from . import chromegate
+        if lane in chromegate.CHROME_LANES:
+            if chromegate.lane_hit(emit.conn(), run_id, lane):
+                chromegate.mark_down(emit.conn(), cfg)
+            elif status == "done":
+                chromegate.mark_ok(emit.conn())
+    except Exception as e:
+        emit(lane, "warning", "Chrome gate check failed: %s" % e, "warn")
     counts = dict(eng_counts)
     counts.update(_lane_counts(emit.conn(), run_id, lane))
     data = {"status": status, "counts": counts, "elapsed_s": round(time.time() - t0, 1), **extra}

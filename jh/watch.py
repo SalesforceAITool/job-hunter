@@ -480,7 +480,9 @@ class Watcher:
             if not runner.is_running() and config.load().get("auto_submit"):
                 actions.auto_approve_ready(conn)
             if not runner.is_running() and actions.pending_approvals(conn):
-                return self._start(conn, "submit", lanes=["submit"])
+                started = self._start(conn, "submit", lanes=["submit"])
+                if started:                       # None while Chrome is down: follow-ups below still go
+                    return started
             focus = bool(config.load().get("focus_linkedin"))
             if focus:
                 # LinkedIn posts + Easy Apply every few minutes; since 27 Nov also replies/follow-ups and agency
@@ -855,6 +857,10 @@ class Watcher:
 
     def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None):
         w = self.cfg()
+        if kind != "followups":
+            from . import chromegate      # 5 Dec: Job Hunter Chrome not connected -> no automatic Chrome AI run
+            if chromegate.down_until(conn):
+                return None
         try:
             if kind == "easy_apply":
                 regions = sorted({t["region"] for t in targets if t.get("region") in GEO}) or w.get("regions")
