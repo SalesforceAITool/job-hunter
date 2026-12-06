@@ -116,7 +116,7 @@ class _Emitter:
 
 
 def start_run(trigger="button", cfg=None, db_path=None, lanes=None, regions=None, targets=None, quick=False,
-              fast=False) -> int:
+              fast=False, fast_window=0) -> int:
     """Create a run row and start its thread. Raises AlreadyRunning.
     lanes: subset of SELECTABLE_LANES to run (None = full default run).
     regions: subset of REGIONS for linkedin_jobs / easy_apply (None = all)."""
@@ -131,6 +131,7 @@ def start_run(trigger="button", cfg=None, db_path=None, lanes=None, regions=None
         cfg["_targets"] = list(targets or [])[:15]   # watch mode: the exact Easy Apply jobs to work on
         cfg["_quick"] = bool(quick)                  # watch mode: short posts pass
         cfg["_li_fast"] = bool(fast)                 # LinkedIn Fast Apply: jobs from the past hour, apply at once
+        cfg["_li_fast_window"] = int(fast_window or 0)   # 6 Dec: AI fallback search looks back over the whole gap
         conn = db.connect(db_path)
         cur = conn.execute("INSERT INTO runs (started_at, status, trigger, stats_json) VALUES (?, 'running', ?, '{}')",
                            (db.now_iso(), trigger))

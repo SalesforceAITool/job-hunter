@@ -760,7 +760,13 @@ class Watcher:
                     lanes.append("board_apply")                 # Job board picks ride along in the same cycle
             except Exception as e:
                 log.warning("li_fast: job board check failed: %s", e)
-        return self._start(conn, "li_fast", lanes=lanes, regions=regions, quick="posts" in lanes, targets=targets)
+        pend = self.state.pop("ai_pending", None) if ("easy_apply" in lanes and not targets) else None
+        self.state.pop("ai_pending", None)
+        started = self._start(conn, "li_fast", lanes=lanes, regions=regions, quick="posts" in lanes, targets=targets,
+                              fast_window=(pend or {}).get("window_s", 0))
+        if started and pend:
+            self.state["ai_search_at"] = pend["at"]             # the hourly gate counts only searches that started
+        return started
 
     def easy_apply_targets(self, conn, lf, regions, lanes, now):
         """Akshay, 11 Nov: only NEW work goes to the AI. -> (targets, lanes).
@@ -795,7 +801,11 @@ class Watcher:
                 return [], [x for x in lanes if x != "easy_apply"]
             if now - float(self.state.get("ai_search_at") or 0) < 3600:
                 return [], [x for x in lanes if x != "easy_apply"]
-            self.state["ai_search_at"] = now
+            # 6 Dec: the AI searches everything posted since the last good check or AI search (+10 min margin), not
+            # just the past hour: the first fallback comes PROBE_WAIT_S (2 h) after a good check, so the hour after
+            # that check was never searched. ai_search_at is set only once the run really starts (li_fast_tick).
+            since = max(float(self.state.get("probe_ok_at") or 0), float(self.state.get("ai_search_at") or 0))
+            self.state["ai_pending"] = {"at": now, "window_s": int(now - since) + 600 if since else 86400}
             return [], lanes
         self.state["pause_said"] = False
         cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
@@ -855,7 +865,7 @@ class Watcher:
                                                                  for c in new[:10]]})
         return new
 
-    def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None):
+    def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None, fast_window=0):
         w = self.cfg()
         if kind != "followups":
             from . import chromegate      # 5 Dec: Job Hunter Chrome not connected -> no automatic Chrome AI run
@@ -877,7 +887,8 @@ class Watcher:
                 tg = [{k: t.get(k) for k in ("job_id", "title", "role", "company", "location", "url", "region")
                        if t.get(k) is not None} for t in (targets or [])]
                 rid = self.start_run("li_fast", db_path=self.db_path, lanes=lanes, regions=regions, fast=True,
-                                     **({"quick": True} if quick else {}), **({"targets": tg} if tg else {}))
+                                     **({"quick": True} if quick else {}), **({"targets": tg} if tg else {}),
+                                     **({"fast_window": int(fast_window)} if fast_window else {}))
                 now_s = db.now_iso()
                 conn.executemany("UPDATE watch_seen SET status='sent', run_id=?, updated_at=? WHERE ext_id=?",
                                  [(rid, now_s, t["ext_id"]) for t in (targets or []) if t.get("ext_id")])
