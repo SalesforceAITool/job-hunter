@@ -367,8 +367,20 @@ def tick(conn, cfg=None, now_dt=None, now_s=None):
                     "success", {"report": res})
     else:
         _next_try["at"] = now_s + RETRY_S
-        events.emit(conn, None, "report", "warning", "Daily report not sent (will try again in 30 min): %s"
-                    % res.get("error"), "warn", {"report": res})
+        when = "in 30 min"
+        if "no Gmail account can send" in str(res.get("error") or ""):
+            # 6 Dec: the account was at its cap from 23:00 to 19:06 the next day and the report retried (and logged
+            # a warning) every 30 min. Wait for the first free slot instead.
+            try:
+                from . import sendguard
+                nf = sendguard.next_free(conn, cfg, now_s)
+                if nf > _next_try["at"]:
+                    _next_try["at"] = nf
+                    when = "at %s" % time.strftime("%d %b %H:%M", time.localtime(nf))
+            except Exception as e:
+                log.warning("report: next free slot: %s", e)
+        events.emit(conn, None, "report", "warning", "Daily report not sent (will try again %s): %s"
+                    % (when, res.get("error")), "warn", {"report": res})
     return res
 
 

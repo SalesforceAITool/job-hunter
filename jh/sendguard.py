@@ -346,6 +346,34 @@ def status(conn, cfg, now=None) -> list:
     return out
 
 
+def next_free(conn, cfg, now=None) -> float:
+    """6 Dec: the epoch second when some account can send again (pause over, or the oldest send of a full rolling
+    24 h window drops out), or 0 when one can send now / it cannot be told. The daily report used this to stop
+    retrying every 30 min for 12 h while the account sat at its cap."""
+    now = time.time() if now is None else now
+    best = 0.0
+    for a in accounts(cfg):
+        addr = a["address"]
+        t = now
+        pu = paused_until(conn, addr)
+        if pu > now:
+            t = pu
+        cap = daily_cap(conn, cfg, a)
+        since = (db.now() - timedelta(hours=24)).replace(microsecond=0).isoformat()
+        rows = conn.execute(
+            "SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND (COALESCE(queued,0)=0 OR"
+            " COALESCE(error,'') LIKE ?) AND status IN ('sent','bounced','sending') AND sent_at>=?",
+            (_norm(addr), LIMIT_REQUEUE, since[:10])).fetchall()
+        cut = db.parse_ts(since).timestamp()
+        ts = sorted(x.timestamp() for x in (db.parse_ts(r[0]) for r in rows) if x and x.timestamp() >= cut)
+        if cap > 0 and len(ts) >= cap:
+            t = max(t, ts[len(ts) - cap] + 86400 + 60)     # enough sends have aged out to be under the cap
+        if t <= now:
+            return 0.0
+        best = t if not best else min(best, t)
+    return best
+
+
 def pick(conn, cfg, prefer=None, now=None, ignore_gap=False):
     """(account, None) to send from right now, or (None, reason). prefer = the address a thread must continue from."""
     now = time.time() if now is None else now
