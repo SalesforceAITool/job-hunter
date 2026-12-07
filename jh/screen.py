@@ -39,6 +39,14 @@ ONSITE = re.compile(
     r"|\bon-?site\s+(?:role|position|job|only|is\s+required|required|work\s+is\s+required)\b|\(on-?site\)"
     r"|\b100%\s+on-?site\b|\bfully\s+on-?site\b|\brelocation\s+(?:is\s+)?(?:required|mandatory)", re.I)
 
+# A JD that says in so many words that the role itself is remote beats a stray onsite/hybrid phrase further down
+# (7 Dec: SailPoint's two India-remote Salesforce developer roles opened with "This is an India-based remote role.
+# You will be required to interview in person." and were dropped as onsite/hybrid).
+REMOTE_STATED = re.compile(r"(?:fully|100%)\s+remote|remote[\s-]first"
+                           r"|this\s+(?:is|role\s+is)\s+a?n?\s*[^.\n]{0,40}?remote\s+(?:role|position|job|opportunity)"
+                           r"|\b[a-z]+[\s-]based\s+remote\s+(?:role|position|job)"
+                           r"|\bremote\s+(?:role|position|job)\s+based\s+in\b", re.I)
+
 LANG = re.compile(r"\b(?:fluent|fluency|native|business[\s-]level|proficien\w*|excellent|strong)\s+(?:in\s+)?"
                   r"(german|french|spanish|portuguese|dutch|italian|japanese|polish|arabic|mandarin|korean|swedish|danish|"
                   r"norwegian|finnish|czech|hebrew|turkish)\b"
@@ -180,7 +188,7 @@ def screen(title, text="", location="", india_role=None):
         r = experience_reason(body)
         if r:
             return False, r
-        if _hard(ONSITE, body) and not re.search(r"(?:fully|100%)\s+remote|remote[\s-]first", body, re.I):
+        if _hard(ONSITE, body) and not REMOTE_STATED.search(body):
             return False, "onsite/hybrid"
         if not india_role:
             m = _hard(US_AUTH, body) or (SPONSOR.search(body) if US_LOC.search(loc) and not re.search(

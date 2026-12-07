@@ -507,6 +507,30 @@ def link_known(conn):
                  " LIMIT 1) WHERE job_id IS NULL AND EXISTS (SELECT 1 FROM jobs j WHERE j.norm_key=listings.norm_key)")
 
 
+RECHECK_KEY = "recheck_onsite_v1"
+
+
+def recheck_onsite(conn) -> int:
+    """Once (7 Dec): listings blocked as onsite/hybrid whose own JD says the role is remote go back to the pipeline.
+    Two live SailPoint "Remote (India)" Salesforce developer roles had been dropped that way. Only rows the current
+    rules accept change; anything the rules still refuse keeps its verdict."""
+    from . import sendguard
+    if sendguard._get(conn, RECHECK_KEY):
+        return 0
+    n = 0
+    for r in conn.execute("SELECT id, source, title, company, location, region, jd_text FROM listings"
+                          " WHERE elig='blocked' AND reason='onsite/hybrid'").fetchall():
+        c = {"source": r["source"], "title": r["title"], "company": r["company"], "location": r["location"],
+             "remote": True, "open": True if r["region"] == "India" else None, "text": r["jd_text"] or ""}
+        elig, reason = classify(c)
+        if elig != "blocked":
+            conn.execute("UPDATE listings SET elig=?, reason=?, updated_at=? WHERE id=?",
+                         (elig, reason, iso(_now()), r["id"]))
+            n += 1
+    sendguard._set(conn, RECHECK_KEY, db.now_iso())
+    return n
+
+
 def purge(conn, now):
     old = iso(now - timedelta(days=KEEP_DAYS))
     older = iso(now - timedelta(days=30))     # worked rows stay a month (the source scoreboard uses 14 days)
@@ -754,6 +778,9 @@ def refresh(conn, cfg=None, li=None, fetcher=None, html_get=None, stop=None, now
         if limited:
             counts["errors"].append("LinkedIn JD pages: LinkedIn asked us to slow down — the rest are read next time")
     link_known(conn)
+    back = recheck_onsite(conn)
+    if back:
+        counts["rechecked"] = back
     counts["purged"] = purge(conn, now)
     for k, h in health.items():
         if not h.get("ok"):
