@@ -53,6 +53,20 @@ def cancel_replied(conn) -> int:
                         + _REPLIED_NUDGE + ")").rowcount
 
 
+NUDGE_TTL_DAYS = 7
+
+
+def expire_nudges(conn, days=NUDGE_TTL_DAYS) -> int:
+    """A queued nudge older than a week leaves the outbox (7 Dec: 38 nudge-1s and 14 nudge-2s from 1-3 Dec were still
+    waiting while Gmail accepts about 8 sends a day and nudges may take half of them, so new first emails and the
+    agency pitches never got their slots). 'failed' is the status the rest of the outbox uses for a give-up, so
+    dedupe and "already contacted" keep counting the first email, not the nudge."""
+    cut = (db.now() - timedelta(days=days)).replace(microsecond=0).isoformat()
+    return conn.execute("UPDATE emails SET status='failed', queued=0, error=? WHERE status='sending'"
+                        " AND COALESCE(queued,0)=1 AND kind<>'initial' AND sent_at IS NOT NULL AND sent_at<?",
+                        ("nudge expired in the outbox (queued more than %d days)" % days, cut)).rowcount
+
+
 def pending_rows(conn, limit=30):
     """First emails first, then outside-India threads (Akshay's goal), then India; oldest first inside each."""
     now = db.now_iso()
@@ -98,6 +112,7 @@ def tick(conn, cfg, now=None, send_fn=None) -> dict:
     requeue_limit_failures(conn)
     fail_stranded(conn)
     cancel_replied(conn)
+    expire_nudges(conn)
     rows = pending_rows(conn)
     if not rows:
         return {}
