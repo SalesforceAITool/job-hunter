@@ -163,8 +163,10 @@ def collect(conn, run_id, lane, regions=("us", "india", "world"), lookback="24h"
                     " OR j.notes LIKE '%external apply%')", (r["job_id"],)).fetchone():
                 continue
             counts["retry"] += 1
+            # 8 Dec: a retried job may have been saved without its JD (list paused); then the AI must read it first
+            jd_row = conn.execute("SELECT jd_text FROM jobs WHERE id=?", (r["job_id"],)).fetchone()
             targets.append({"job_id": r["job_id"], "company": c.get("company"), "role": c["title"], "url": c["url"],
-                            "location": c.get("location"), "retry": True, "jd": True})
+                            "location": c.get("location"), "retry": True, "jd": bool(jd_row and jd_row[0])})
             continue
         if c["url"] not in new_urls or not c.get("company"):
             continue
