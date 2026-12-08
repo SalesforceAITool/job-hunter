@@ -62,6 +62,14 @@ def lane_hit(conn, run_id, lane) -> bool:
     return False
 
 
+def lane_used_chrome(conn, run_id, lane) -> bool:
+    """True when the lane really opened a page. 7 Dec: run 802 (board_apply) ended 'done' without touching Chrome and
+    reset the wait to 30 min while Chrome was still down."""
+    return conn.execute("SELECT 1 FROM events WHERE run_id=? AND lane=? AND type='tool' AND (data_json LIKE"
+                        " '{\"tool\": \"mcp__claude-in-chrome__navigate\"%' OR data_json LIKE"
+                        " '{\"tool\": \"mcp__claude-in-chrome__browser_batch\"%') LIMIT 1", (run_id, lane)).fetchone() is not None
+
+
 def mark_down(conn, cfg=None, now=None, opener=None) -> float:
     """Pause automatic Chrome lanes on the ladder and try once to open the Job Hunter Chrome. Returns the until."""
     now = time.time() if now is None else now
