@@ -189,9 +189,16 @@ def known_job(conn, ext_id: str) -> bool:
     return False
 
 
-def queued(conn, limit=MAX_TARGETS) -> list:
+def queued(conn, limit=MAX_TARGETS, since="") -> list:
     return [dict(r) for r in conn.execute(
-        "SELECT * FROM watch_seen WHERE status='queued' ORDER BY first_seen, ext_id LIMIT ?", (limit,))]
+        "SELECT * FROM watch_seen WHERE status='queued' AND COALESCE(first_seen,'')>=? ORDER BY first_seen, ext_id LIMIT ?",
+        (since, limit))]
+
+
+def fresh_queue(conn, room) -> list:
+    """Queued Easy Apply jobs first seen in the last 2 days, outside India first (27 Nov)."""
+    cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
+    return sorted(queued(conn, limit=50, since=cutoff), key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, room)]
 
 
 PROBE_WAIT_S = 2 * 3600          # public list unreadable for less than this since the last good check -> just wait
@@ -476,6 +483,12 @@ class Watcher:
         w = self.cfg()
         conn = db.connect(self.db_path)
         try:
+            if not runner.is_running():
+                try:
+                    from . import enginegate
+                    enginegate.requeue(conn)
+                except Exception as e:
+                    log.warning("requeue: %s", e)
             # 1. Akshay's approvals first (auto_submit: every ready form counts as approved)
             if not runner.is_running() and config.load().get("auto_submit"):
                 actions.auto_approve_ready(conn)
@@ -651,8 +664,9 @@ class Watcher:
                 and now >= self.state.get("next_agencies", 0) and now >= self.state.get("next_ai", 0):
             # 29 Nov: the 2 h wait was set before the checks, so every blocked check (Gmail paused / at its cap)
             # cost 2 h and agencies never found a free slot in 3 days; blocked -> look again in 15 min, say why once
+            from . import enginegate
             why = ("daily cap reached" if agency_emails_today(conn) >= cap else "AI budget used up" if over_budget(conn)
-                   else "" if self.can_send(conn, cfg) else "no Gmail account can send right now")
+                   else enginegate.blocked(conn) if self.can_send(conn, cfg) else "no Gmail account can send right now")
             if not why:
                 self.state["next_agencies"] = now + 60 * int(ag.get("every_min") or 120)
                 self.state.pop("agencies_wait", None)
@@ -785,8 +799,10 @@ class Watcher:
         if lf.get("probe", True) not in (False, "false", "0", 0):
             found = self.li_probe(conn, regions, lf, now)
         if found is None:
-            if redo:          # this cycle: the forms to finish; the next cycle searches again
-                return redo[:cap], lanes
+            # 8 Dec: jobs already queued (a run that could not start gave them back) do not wait for the public list
+            left = redo[:cap] + fresh_queue(conn, cap - len(redo))
+            if left:          # this cycle: the jobs in hand; the next cycle searches again
+                return left, lanes
             # 16 Nov: LinkedIn's public list pauses us (HTTP 429) for 15-60 min now and then. Falling back to an AI
             # search every 10 minutes cost ~$0.37 a cycle for jobs the list shows anyway once it is back (the next
             # good check looks back over the whole gap). So: wait without AI while the last good check is recent;
@@ -808,11 +824,7 @@ class Watcher:
             self.state["ai_pending"] = {"at": now, "window_s": int(now - since) + 600 if since else 86400}
             return [], lanes
         self.state["pause_said"] = False
-        cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
-        fresh = [q for q in queued(conn, limit=50) if (q.get("first_seen") or "") >= cutoff]
-        # 27 Nov: outside-India jobs first (US / worldwide), India after; newest first inside each group
-        fresh = sorted(fresh, key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, cap - len(redo))]
-        targets = redo[:cap] + fresh
+        targets = redo[:cap] + fresh_queue(conn, cap - len(redo))
         if not targets:
             lanes = [x for x in lanes if x != "easy_apply"]
             if not self.state.get("quiet_said"):
@@ -868,8 +880,8 @@ class Watcher:
     def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None, fast_window=0):
         w = self.cfg()
         if kind != "followups":
-            from . import chromegate      # 5 Dec: Job Hunter Chrome not connected -> no automatic Chrome AI run
-            if chromegate.down_until(conn):
+            from . import enginegate      # 5 Dec: Job Hunter Chrome not connected, 8 Dec: Claude login expired
+            if enginegate.blocked(conn):
                 return None
         try:
             if kind == "easy_apply":

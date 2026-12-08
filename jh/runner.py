@@ -223,12 +223,22 @@ def _run_ai_lane(engine, lane, run_id, cfg, emit, stop, db_path, results, starte
         emit(lane, "error", "Lane crashed: %s" % extra["error"], "error", {"traceback": traceback.format_exc()[-2000:]})
     if stop.is_set() and status == "done":
         status = "stopped"
+    unstarted = False
     try:      # 5 Dec: the locked Job Hunter Chrome was not open after a reboot; stop paying for runs that can't start
         from . import chromegate
+        from . import enginegate      # 8 Dec: expired Claude login; jobs of a run that could not work go back
+        if enginegate.login_error(extra.get("error")):
+            unstarted = True
+            enginegate.mark_unstarted(emit.conn(), run_id)
+            enginegate.mark_login_down(emit.conn())
+        elif status == "done" and extra.get("cost_usd"):
+            enginegate.mark_login_ok(emit.conn())
         if lane in chromegate.CHROME_LANES:
             if chromegate.lane_hit(emit.conn(), run_id, lane):
+                unstarted = True
+                enginegate.mark_unstarted(emit.conn(), run_id)
                 chromegate.mark_down(emit.conn(), cfg)
-            elif status == "done":
+            elif status == "done" and chromegate.lane_used_chrome(emit.conn(), run_id, lane):
                 chromegate.mark_ok(emit.conn())
     except Exception as e:
         emit(lane, "warning", "Chrome gate check failed: %s" % e, "warn")
@@ -238,7 +248,7 @@ def _run_ai_lane(engine, lane, run_id, cfg, emit, stop, db_path, results, starte
     if lane == "posts":
         try:      # posts this lane listed count as read only if it finished (a crash gives them back)
             from . import seen
-            seen.close_posts(emit.conn(), run_id, status == "done")
+            seen.close_posts(emit.conn(), run_id, status == "done" and not unstarted)
         except Exception as e:
             emit(lane, "warning", "Could not update the read-posts list: %s" % e, "warn")
     level = {"done": "success", "error": "error"}.get(status, "warn")
@@ -462,6 +472,10 @@ def _run_board_apply(engine, run_id, cfg, emit, stop, db_path, results):
             _run_ai_lane(engine, "easy_apply", run_id, dict(cfg, _targets=ea), emit, stop, db_path, results)
     finally:
         try:
+            from . import enginegate
+            if ids and enginegate.unstarted(emit.conn(), run_id):      # no Chrome / no login: not a used try
+                emit.conn().executemany("UPDATE listings SET tries=MAX(COALESCE(tries,1)-1,0) WHERE id=? AND"
+                                        " status='working'", [(i,) for i in ids])
             jobboard.finish(emit.conn(), run_id, ids, since=since, stopped=stop.is_set())
             if stop.is_set():
                 _release_board_queue(emit, "new", "Stopped before it was filled")
