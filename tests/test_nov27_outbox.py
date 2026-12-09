@@ -37,7 +37,9 @@ class SendGuardTests(TempData, unittest.TestCase):
         self.assertIsNone(b)                                   # min gap between any two sends
         self.assertIn("spacing", why)
         b, _ = sendguard.pick(self.conn, cfg, now=now + 100)
-        self.assertNotEqual(b["address"], a["address"])        # the other account (the first one sent a moment ago)
+        self.assertTrue(b is None or b["address"] == A1)       # 9 Dec: new mail never rotates to a second Gmail
+        b, _ = sendguard.pick(self.conn, cfg, prefer=A2, now=now + 100)
+        self.assertEqual(b["address"], A2)                     # A2 still answers its own threads
 
     def test_limit_pauses_the_account_for_a_day(self):
         cfg = smtp_cfg(self.cfg)

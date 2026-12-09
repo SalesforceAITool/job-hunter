@@ -385,6 +385,8 @@ def pick(conn, cfg, prefer=None, now=None, ignore_gap=False):
         accs = [a for a in accs if a["address"] == _norm(prefer)]
         if not accs:
             return None, "the thread's account %s has no app password here" % prefer
+    else:     # new mail only from the main account; the others finish their own threads (no rotation, 9 Dec)
+        accs = [a for a in accs if a["primary"]] or accs
     if not ignore_gap and now - last_send(conn) < float(o["min_gap_s"]):
         return None, "spacing emails out (%ds between sends)" % int(o["min_gap_s"])
     ok, why = [], []
