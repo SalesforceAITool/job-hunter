@@ -1341,7 +1341,7 @@
     if (v === 'agencies') { if (S.agencies) renderAgencies(); loadAgencies(!!S.agencies); }
     if (v === 'board') { renderBoard(); loadBoard(!!S.board); }
   }
-  const APP_BUILD = '2026-12-09.1';   // must match jh/__init__.py BUILD
+  const APP_BUILD = '2026-12-09.2';   // must match jh/__init__.py BUILD
   async function checkBuild() {
     let b = null;
     try { const r = await fetch('/api/version', { cache: 'no-store' }); if (r.ok) b = (await r.json()).build; } catch (e) { return; }
@@ -2687,6 +2687,10 @@
     const res = h('span', { class: 'result', id: 'report-result', 'aria-live': 'polite' });
     const btn = h('button', { class: 'btn btn-sm', type: 'button', id: 'btn-report-now' }, 'Send report now');
     btn.onclick = () => sendReportNow(btn, res);
+    // 9 Dec: the daily self-check (Claude finds what went wrong and fixes the code on this laptop)
+    const dres = h('span', { class: 'result', id: 'doctor-result', 'aria-live': 'polite' });
+    const dbtn = h('button', { class: 'btn btn-sm', type: 'button', id: 'btn-doctor-now' }, 'Run self-check now');
+    dbtn.onclick = () => runDoctorNow(dbtn, dres);
     return fs('Daily report', 'One email a day: Easy Apply and portal applications submitted, recruiter emails sent (with each company, address and link), follow-ups, replies and forms waiting for you.', [
       toggleRow('f-report_on', 'Email me a daily report', 'Covers everything since the previous report, so nothing is counted twice or missed.', dr.on == null ? true : !!dr.on),
       h('div', { class: 'field' }, h('label', { for: 'f-report_to' }, 'Send to'),
@@ -2695,7 +2699,20 @@
       h('div', { class: 'field' }, h('label', { for: 'f-report_hour' }, 'Time (IST)'),
         h('select', { id: 'f-report_hour' }, Array.from({ length: 24 }, (_, x) => h('option', { value: String(x), selected: x === hour ? true : null }, label(x))))),
       h('div', { class: 'field-row' }, btn, res),
+      h('div', { class: 'field-row' }, dbtn, dres),
+      h('div', { class: 'help' }, 'Self-check: every morning at 7 AM Claude reads what went wrong, fixes Job Hunter on this laptop and adds its note to the next report.'),
     ]);
+  }
+  async function runDoctorNow(btn, res) {
+    btn.disabled = true;
+    try {
+      const d = await api('/api/doctor/run', { method: 'POST', body: {}, label: 'Self-check', quiet: true, timeout: 30000 });
+      res.className = d && d.ok ? 'result ok' : 'result bad';
+      res.textContent = d && d.ok ? 'Started — it takes up to 45 min; its note comes in the next daily report.' : 'Not started: ' + str(d && d.error);
+    } catch (e) {
+      res.className = 'result bad';
+      res.textContent = e.status === 404 ? 'Restart Job Hunter to use this button.' : 'Not started: ' + (e.message || 'no response');
+    } finally { btn.disabled = false; }
   }
   function val2(cfg, f) { const p = FIELDS[f].paths.find(x => has(cfg, x)); return get(cfg, p || FIELDS[f].def); }
   async function sendReportNow(btn, res) {

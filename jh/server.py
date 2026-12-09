@@ -398,6 +398,15 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         self._json(res)
 
+    def doctor_now(self, qs):
+        """Settings → Daily report → 'Run self-check now' (jh/doctor.py), only when no run is going."""
+        from . import doctor, runner
+        if runner.is_running():
+            return self._json({"ok": False, "error": "a run is going — try again when it has finished"})
+        if doctor.active():
+            return self._json({"ok": False, "error": "a self-check is already running"})
+        self._json({"ok": bool(doctor.start_background(self.server.db_path))})
+
     def engine_test(self, qs):
         try:
             engine = runner._load_engine()
@@ -693,6 +702,7 @@ ROUTES = [
     ("POST", r"/api/settings", Handler.settings_post),
     ("POST", r"/api/settings/test-email", Handler.test_email),
     ("POST", r"/api/report/send", Handler.report_now),
+    ("POST", r"/api/doctor/run", Handler.doctor_now),
     ("POST", r"/api/engine-test", Handler.engine_test),
     ("POST", r"/api/portal/submit", Handler.portal_submit),
     ("POST", r"/api/portal/(\d+)", Handler.portal_update),

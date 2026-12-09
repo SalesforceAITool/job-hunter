@@ -415,6 +415,11 @@ class Watcher:
             n += 1
             if not self.host_ok():
                 continue
+            if n % 4 == 0:
+                try:
+                    self.doctor_tick()
+                except Exception as e:
+                    log.exception("self-check failed to start: %s", e)
             try:
                 self.tick()
             except Exception as e:   # never let the dispatcher die
@@ -450,6 +455,19 @@ class Watcher:
                 conn.close()
         return False
 
+    def doctor_tick(self):
+        """9 Dec (jh/doctor.py): once a day, when no run is going, Claude checks and fixes Job Hunter on this laptop."""
+        from . import doctor
+        if self.state.get("no_jobboard") or runner.is_running() or doctor.active():
+            return False
+        conn = db.connect(self.db_path)
+        try:
+            if not doctor.due(conn):
+                return False
+        finally:
+            conn.close()
+        return doctor.start_background(self.db_path)
+
     def outbox_tick(self):
         """27 Nov: send at most one queued email / nudge (jh/outbox.py), spaced out over the Gmail accounts."""
         from . import outbox
@@ -465,7 +483,8 @@ class Watcher:
     def update_tick(self):
         """27 Nov: a new build on disk + nothing running -> restart into it (jh/selfupdate.py)."""
         from . import selfupdate
-        if self.state.get("no_jobboard") or runner.is_running():
+        from . import doctor
+        if self.state.get("no_jobboard") or runner.is_running() or doctor.active():
             return None
         pulled = selfupdate.git_pull_tick(self.state)       # 9 Dec: fixes pushed to GitHub reach the laptop by themselves
         if pulled:
@@ -508,6 +527,9 @@ class Watcher:
 
     def tick(self, now=None):
         now = time.time() if now is None else now
+        from . import doctor
+        if doctor.active():
+            return None                             # 9 Dec: no run starts while the self-check may change the code
         if self.state.get("ai_active") and not runner.is_running():
             self.state["ai_active"] = False                     # the AI cycle just finished: start the quiet gap
             self.state["next_ai"] = now + self.ai_gap_s()

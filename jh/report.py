@@ -160,6 +160,12 @@ def collect(conn, start, end) -> dict:
     except Exception:
         out["reply_status"] = {}
     out["problems"] = problems(conn, a, b)
+    try:
+        from . import doctor
+        d = doctor.last(conn)
+        out["doctor"] = d if d and a[:10] <= str(d.get("date") or "") <= b[:10] else {}
+    except Exception:
+        out["doctor"] = {}
     # 27 Nov: the outbox and each Gmail account (sent today / cap / paused) - sending problems show up the same day
     try:
         from . import outbox, sendguard
@@ -213,6 +219,7 @@ def health(s, cfg=None) -> dict:
             "waiting": len(s.get("waiting") or []), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
             "off_min": gaps_min, "accounts": accounts, "reply_status": s.get("reply_status") or {},
             "totals": s.get("totals") or {},
+            "self_check": {k: (s.get("doctor") or {}).get(k) for k in ("date", "ok", "restored", "build_after", "cost_usd")},
             "problems": [{"lane": p["lane"], "level": p["level"], "count": p["count"], "message": p["message"][:200]}
                          for p in (s.get("problems") or [])]}
 
@@ -289,6 +296,13 @@ def render(s, title_day=None) -> tuple:
         acc_rows.append(("", "%d email(s) waiting in the outbox (they go out by themselves, spaced out)"
                          % s["outbox_waiting"], ""))
     sections.append(("Sending accounts", acc_rows))
+    d = s.get("doctor") or {}
+    if d:
+        note = "fixed code (build %s)" % d.get("build_after") if d.get("build_after") != d.get("build_before") else "no code change"
+        if d.get("restored"):
+            note = "its change broke the code, so the old code was put back"
+        sections.append(("Daily self-check on the laptop (%s, $%.2f, %s)" % (d.get("date"), float(d.get("cost_usd") or 0), note),
+                         [("", line, "") for line in str(d.get("summary") or "").strip().splitlines()[:15] if line.strip()]))
     sections.append(("Problems Job Hunter hit (the daily check fixes these)", [
         ("%d×" % p["count"], "[%s] %s" % (p["lane"] or "app", p["message"]), "") for p in s.get("problems") or []]))
     sections.append(("Emails that did not go out", [

@@ -4,8 +4,11 @@ Akshay, 9 Dec: "every day check the progress; if anything is blocking, fix it th
 find another way. If LinkedIn or a portal is not working, find what is blocking and why I am not getting interview
 calls. Build a self-improving system."
 
-This file is the job of the **scheduled Claude task that runs every morning** (cloud session on this repo, with the
-Gmail connector of akshay.verma0031@gmail.com). It is also the place where a person can see what the check does.
+**Where it runs (9 Dec, later):** on the Dell laptop itself. Job Hunter starts Claude Code once a day at 7 AM IST
+(`jh/doctor.py`, instructions in `engine/prompts/doctor.md`), with the full database instead of only the report
+email. It fixes code on the laptop, commits locally, and its answer goes into the next daily report. Settings →
+Daily report → "Run self-check now" starts one by hand. The steps below are the same job done from a cloud session
+(kept as a fallback; the cloud schedule is switched off so the two never fix the same thing twice).
 
 ## How the loop works
 

@@ -145,5 +145,94 @@ class ReportProblems(TempData, unittest.TestCase):
         self.assertIn("JH-HEALTH", html_body)
 
 
+class Doctor(TempData, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from jh import doctor
+        self.d = doctor
+        self.conn = db.connect()
+        doctor._state["active"] = False
+
+    def tearDown(self):
+        self.conn.close()
+        self.d._state["active"] = False
+        super().tearDown()
+
+    def _now(self, hour):
+        return db.now().replace(hour=hour, minute=5, second=0, microsecond=0)
+
+    def test_due_once_a_day_after_the_hour(self):
+        self.assertFalse(self.d.due(self.conn, now_dt=self._now(6)))
+        self.assertTrue(self.d.due(self.conn, now_dt=self._now(7)))
+        self.d._set_meta(self.conn, self.d.META_DATE, self._now(7).date().isoformat())
+        self.assertFalse(self.d.due(self.conn, now_dt=self._now(9)))
+        raw = config.load()
+        raw["doctor"] = {"on": False}
+        config.save(raw)
+        self.assertFalse(self.d.due(self.conn, now_dt=(self._now(9) + __import__("datetime").timedelta(days=1))))
+
+    def _fake(self, result="Sab theek. Nothing to fix.", cost=0.42):
+        seen = {}
+
+        def runner_fn(argv, env, cwd, on_line, stop, timeout, log_path):
+            seen["argv"], seen["cwd"] = argv, cwd
+            on_line(json.dumps({"type": "result", "result": result, "total_cost_usd": cost}))
+            return 0, None, []
+        return runner_fn, seen
+
+    def test_run_records_answer_and_context(self):
+        fn, seen = self._fake()
+        with mock.patch.object(selfupdate, "imports_ok", return_value=(True, None)), \
+                mock.patch.object(self.d, "CODE_PARTS", ("app.py",)):
+            res = self.d.run(cfg=config.load(), now_dt=self._now(7), runner_fn=fn, claude="claude")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["cost_usd"], 0.42)
+        self.assertIn("doctor.md", seen["argv"][2])
+        self.assertNotIn("WebFetch", seen["argv"][seen["argv"].index("--allowedTools"):seen["argv"].index("--disallowedTools")])
+        ctx = (config.data_dir() / "doctor" / res["date"] / "context.md").read_text(encoding="utf-8")
+        self.assertIn("JH-HEALTH", ctx)
+        self.assertEqual(self.d.last(self.conn)["summary"], "Sab theek. Nothing to fix.")
+        self.assertFalse(self.d.due(self.conn, now_dt=self._now(10)))
+
+    def test_broken_code_is_put_back(self):
+        fn, _ = self._fake("changed things")
+        with mock.patch.object(selfupdate, "imports_ok", return_value=(False, "SyntaxError")), \
+                mock.patch.object(self.d, "restore") as rest, mock.patch.object(self.d, "CODE_PARTS", ("app.py",)):
+            res = self.d.run(cfg=config.load(), now_dt=self._now(7), runner_fn=fn, claude="claude")
+        rest.assert_called_once()
+        self.assertTrue(res["restored"])
+        self.assertFalse(res["ok"])
+        self.assertIn("put back", res["summary"])
+
+    def test_snapshot_and_restore_roundtrip(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "jh"))
+            with open(os.path.join(root, "jh", "a.py"), "w") as f:
+                f.write("x = 1\n")
+            snap = self.d.snapshot("2026-12-10", None, root=root)
+            with open(os.path.join(root, "jh", "a.py"), "w") as f:
+                f.write("x = (\n")
+            self.d.restore(snap, root=root)
+            with open(os.path.join(root, "jh", "a.py")) as f:
+                self.assertEqual(f.read(), "x = 1\n")
+
+    def test_no_run_starts_while_check_is_active(self):
+        from jh import watch
+        self.d._state["active"] = True
+        self.assertIsNone(watch.Watcher().tick(now=10 ** 9))
+
+    def test_answer_goes_into_the_report(self):
+        res = {"date": db.now().date().isoformat(), "ok": True, "summary": "Fixed the portal lane\nAkshay: nothing",
+               "cost_usd": 1.5, "restored": False, "build_before": "a", "build_after": "b"}
+        self.d._finish(self.conn, res)
+        from datetime import timedelta
+        end = db.now() + timedelta(minutes=1)
+        s = report.collect(self.conn, end - timedelta(hours=24), end)
+        _, text, _ = report.render(s)
+        self.assertIn("DAILY SELF-CHECK ON THE LAPTOP", text)
+        self.assertIn("Fixed the portal lane", text)
+
+
 if __name__ == "__main__":
     unittest.main()
