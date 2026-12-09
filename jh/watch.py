@@ -30,6 +30,7 @@ log = logging.getLogger("jobhunter.watch")
 
 GEO = {"us": "103644278", "india": "102713980", "world": "92000000"}
 REGION_SOURCE = {"us": "linkedin_us", "india": "linkedin_india", "world": "linkedin_world"}
+REGION_RANK = {"us": 0, "world": 1, "india": 2}       # 27 Nov: work for clients outside India first
 GUEST_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/129.0.0.0 Safari/537.36")
@@ -137,6 +138,20 @@ def title_ok(title: str) -> bool:
     return bool(TITLE_OK.search(title or "")) and not TITLE_BAD.search(title or "")
 
 
+# 30 Nov: the public Easy Apply list queued 29 jobs since 29 Nov and the AI skipped every one; half of them on the
+# title alone (architect, product/project manager, VP/head of, analyst, administrator, consultant without "developer",
+# "Onsite"/"Hybrid" in the title). Only for that no-AI queue: other callers keep title_ok (their screening is separate).
+EA_DEV = re.compile(r"develop(er|ers)\b|engineer|\bdev\b|programmer|technical lead|tech lead", re.I)
+EA_BAD = re.compile(r"architect|product (manager|owner)|project manager|program manager|development manager|"
+                    r"vice president|\bvp\b|head of|director|business analyst|administrator|\badmin\b|"
+                    r"on-?site|hybrid", re.I)
+
+
+def ea_title_ok(title: str) -> bool:
+    t = title or ""
+    return title_ok(t) and bool(EA_DEV.search(t)) and not EA_BAD.search(t)
+
+
 # --------------------------------------------------------------------------- seen store
 
 def record_cards(conn, region: str, cards: list) -> list:
@@ -149,6 +164,8 @@ def record_cards(conn, region: str, cards: list) -> list:
         status, reason = "queued", None
         if not title_ok(c["title"]):
             status, reason = "ignored", "not a Salesforce technical title"
+        elif not ea_title_ok(c["title"]):
+            status, reason = "ignored", "not a developer title (architect/manager/analyst/admin/onsite)"
         elif known_job(conn, c["ext_id"]):
             status, reason = "known", "already in Job Hunter"
         elif c["company"] and dedupe.job_contacted(conn, c["company"], c["title"]):
@@ -172,9 +189,16 @@ def known_job(conn, ext_id: str) -> bool:
     return False
 
 
-def queued(conn, limit=MAX_TARGETS) -> list:
+def queued(conn, limit=MAX_TARGETS, since="") -> list:
     return [dict(r) for r in conn.execute(
-        "SELECT * FROM watch_seen WHERE status='queued' ORDER BY first_seen, ext_id LIMIT ?", (limit,))]
+        "SELECT * FROM watch_seen WHERE status='queued' AND COALESCE(first_seen,'')>=? ORDER BY first_seen, ext_id LIMIT ?",
+        (since, limit))]
+
+
+def fresh_queue(conn, room) -> list:
+    """Queued Easy Apply jobs first seen in the last 2 days, outside India first (27 Nov)."""
+    cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
+    return sorted(queued(conn, limit=50, since=cutoff), key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, room)]
 
 
 PROBE_WAIT_S = 2 * 3600          # public list unreadable for less than this since the last good check -> just wait
@@ -233,9 +257,17 @@ def li_fast_today(conn) -> int:
                         (day,)).fetchone()[0]
 
 
-def over_budget(conn) -> bool:
+def agency_emails_today(conn) -> int:
+    """Agency pitches written today (sent or waiting in the outbox) - the agencies daily cap counts these."""
+    day = db.now_iso()[:10]
+    return conn.execute("SELECT COUNT(*) FROM emails e JOIN jobs j ON j.id=e.job_id WHERE j.source='agency' AND"
+                        " e.kind='initial' AND e.status IN ('sent','sending','bounced') AND substr(e.sent_at,1,10)=?",
+                        (day,)).fetchone()[0]
+
+
+def over_budget(conn, lane=None) -> bool:
     from . import runner as _r
-    return _r.over_budget(conn)
+    return _r.over_budget(conn, None, lane)
 
 
 class Watcher:
@@ -373,15 +405,62 @@ class Watcher:
         self.stop.set()
 
     def _loop(self):
+        n = 0
         while not self.stop.wait(TICK_S):
+            n += 1
             try:
                 self.tick()
             except Exception as e:   # never let the dispatcher die
                 log.exception("watch tick failed: %s", e)
             try:
+                self.outbox_tick()
+            except Exception as e:
+                log.exception("outbox failed: %s", e)
+            try:
                 self.report_tick()
             except Exception as e:
                 log.exception("daily report failed: %s", e)
+            if n % 4 == 0:
+                try:
+                    self.update_tick()
+                except Exception as e:
+                    log.exception("self-update check failed: %s", e)
+
+    def outbox_tick(self):
+        """27 Nov: send at most one queued email / nudge (jh/outbox.py), spaced out over the Gmail accounts."""
+        from . import outbox
+        cfg = config.load()
+        if self.state.get("no_jobboard") or not outbox.queue_mode(cfg):
+            return None
+        conn = db.connect(self.db_path)
+        try:
+            return outbox.tick(conn, cfg)
+        finally:
+            conn.close()
+
+    def update_tick(self):
+        """27 Nov: a new build on disk + nothing running -> restart into it (jh/selfupdate.py)."""
+        from . import selfupdate
+        if self.state.get("no_jobboard") or runner.is_running():
+            return None
+        new = selfupdate.pending()
+        if not new or self.state.get("update_failed") == new:
+            return None
+        conn = db.connect(self.db_path)
+        try:
+            events.emit(conn, None, "watch", "step", "New Job Hunter build %s found - restarting to load it" % new, "info")
+        finally:
+            conn.close()
+        ok, why = selfupdate.restart()
+        if not ok:
+            self.state["update_failed"] = new
+            log.error("self-update: %s", why)
+            conn = db.connect(self.db_path)
+            try:
+                events.emit(conn, None, "watch", "warning", "Not restarting: %s" % why, "error")
+            finally:
+                conn.close()
+        return ok
 
     def report_tick(self):
         """Akshay, 11 Nov: the daily report email (jh/report.py) when it is due."""
@@ -404,17 +483,27 @@ class Watcher:
         w = self.cfg()
         conn = db.connect(self.db_path)
         try:
+            if not runner.is_running():
+                try:
+                    from . import enginegate
+                    enginegate.requeue(conn)
+                except Exception as e:
+                    log.warning("requeue: %s", e)
             # 1. Akshay's approvals first (auto_submit: every ready form counts as approved)
             if not runner.is_running() and config.load().get("auto_submit"):
                 actions.auto_approve_ready(conn)
             if not runner.is_running() and actions.pending_approvals(conn):
-                return self._start(conn, "submit", lanes=["submit"])
+                started = self._start(conn, "submit", lanes=["submit"])
+                if started:                       # None while Chrome is down: follow-ups below still go
+                    return started
             focus = bool(config.load().get("focus_linkedin"))
             if focus:
-                # only LinkedIn posts + Easy Apply by themselves; the rest waits for his own Run click
-                if not runner.is_running():
-                    return self.li_fast_tick(conn, now)
-                return None
+                # LinkedIn posts + Easy Apply every few minutes; since 27 Nov also replies/follow-ups and agency
+                # pitches by themselves (Akshay: "agency apne aap, follow up ... I won't do anything")
+                if runner.is_running():
+                    return None
+                started = self.li_fast_tick(conn, now)
+                return started or self.auto_lanes_tick(conn, now)
             # 2. Job board: refresh in the background when due (plain HTTP); auto-fill picks after each refresh
             self.jobboard_tick(conn)
             ap = self.autopilot()
@@ -462,7 +551,7 @@ class Watcher:
                 posts_due = w.get("posts") and now >= self.state["next_posts"]
                 if posts_due:
                     self.state["next_posts"] = now + 60 * int(w.get("posts_interval_min") or 30)
-            if posts_due:
+            if posts_due and not over_budget(conn, "posts"):
                 return self._start(conn, "posts", lanes=["posts"], quick=True)
             if ap.get("on") and now >= self.state["next_li"]:
                 self.state["next_li"] = now + 60 * int(ap.get("linkedin_jobs_min") or 60)
@@ -522,6 +611,74 @@ class Watcher:
             events.emit(conn, None, "watch", "warning", "Watch: %s — next check in %d min"
                         % (errors[0], self.state["backoff"]), "warn")
         return new
+
+    def agency_reserve(self, conn, cfg) -> int:
+        """30 Nov: posts emails (mostly India) used the whole 12-a-day Gmail cap by 02:30 IST, so the 13:00 agency
+        pitches (outside India) found no slot for 3 days. Posts leave agencies.reserve slots (default 4) free while
+        agencies run by themselves and have not reached their own daily cap. The cap itself is unchanged."""
+        ag = (cfg or {}).get("agencies") or {}
+        if not ag.get("auto", True) or int(ag.get("daily_cap") or 0) <= 0:
+            return 0
+        try:
+            if agency_emails_today(conn) >= int(ag.get("daily_cap") or 0):
+                return 0
+        except Exception as e:
+            log.warning("agency reserve: %s", e)
+        r = ag.get("reserve", 4)
+        return max(0, min(10, int(r))) if isinstance(r, (int, float)) and not isinstance(r, bool) else 4
+
+    def can_send(self, conn, cfg, reserve=0):
+        """Some Gmail account can send today (27 Nov: no AI money on pitches that would wait a day in the outbox)."""
+        from . import sendguard
+        try:
+            return sendguard.any_account_free(conn, cfg, reserve=reserve)
+        except Exception as e:
+            log.warning("send check: %s", e)
+            return True
+
+    def auto_lanes_tick(self, conn, now, local_hour=None):
+        """27 Nov: follow-ups (replies, bounces, nudges into the outbox - no AI) every autopilot.focus_followups_min,
+        agency pitches (AI) every agencies.every_min inside agencies.start_hour..end_hour IST (UK/US working day)
+        until the agency daily cap. Returns the start dict or None."""
+        cfg = config.load()
+        ap = cfg.get("autopilot") or {}
+        if ap.get("on") is False:
+            return None
+        # Job board: company career sites (Greenhouse / Lever / Ashby / Workable) + remote boards, plain HTTP; picks are
+        # filled by board_apply when idle (27 Nov QA: never ran in focus mode)
+        try:
+            self.jobboard_tick(conn)
+        except Exception as e:
+            log.warning("job board refresh: %s", e)
+        started = self._start_board(conn)
+        if started:
+            return started
+        if now >= self.state.get("next_focus_followups", 0):
+            self.state["next_focus_followups"] = now + 60 * int(ap.get("focus_followups_min") or 120)
+            if config.email_configured(cfg):
+                return self._start(conn, "followups", lanes=["followups"])
+        ag = cfg.get("agencies") or {}
+        cap = int(ag.get("daily_cap") or 0)
+        hour = time.localtime(now).tm_hour if local_hour is None else local_hour
+        if ag.get("auto", True) and cap > 0 and int(ag.get("start_hour", 13)) <= hour < int(ag.get("end_hour", 24)) \
+                and now >= self.state.get("next_agencies", 0) and now >= self.state.get("next_ai", 0):
+            # 29 Nov: the 2 h wait was set before the checks, so every blocked check (Gmail paused / at its cap)
+            # cost 2 h and agencies never found a free slot in 3 days; blocked -> look again in 15 min, say why once
+            from . import enginegate
+            why = ("daily cap reached" if agency_emails_today(conn) >= cap else "AI budget used up" if over_budget(conn)
+                   else enginegate.blocked(conn) if self.can_send(conn, cfg) else "no Gmail account can send right now")
+            if not why:
+                self.state["next_agencies"] = now + 60 * int(ag.get("every_min") or 120)
+                self.state.pop("agencies_wait", None)
+                return self._start(conn, "agencies", lanes=["agencies"])
+            self.state["next_agencies"] = now + 60 * int(ag.get("retry_min") or 15)
+            if self.state.get("agencies_wait") != why:
+                self.state["agencies_wait"] = why
+                try:
+                    events.emit(conn, None, "agencies", "step", "Agency pitches waiting: %s" % why, "info")
+                except Exception as e:
+                    log.warning("agencies wait note: %s", e)
+        return None
 
     def linkedin_safe(self) -> bool:
         """Real app with the account-safety setting on (tests that inject a fetcher keep the old behaviour)."""
@@ -585,14 +742,31 @@ class Watcher:
             return None
         if over_budget(conn):
             return None
-        regions = (config.load().get("autopilot") or {}).get("regions") or ["india", "world"]
+        regions = (config.load().get("autopilot") or {}).get("regions") or ["us", "world", "india"]
+        regions = sorted(regions, key=lambda r: REGION_RANK.get(r, 5))
         lanes = [x for x in ("easy_apply", "posts", "linkedin_jobs")
                  if x in [str(v) for v in (lf.get("lanes") if isinstance(lf.get("lanes"), list) else [])]] or ["easy_apply"]
         targets = []
+        if "posts" in lanes and over_budget(conn, "posts"):
+            lanes = [x for x in lanes if x != "posts"]          # 28 Nov: posts used its share of today's AI budget
+            if not lanes:
+                return None
+        if "posts" in lanes and not self.can_send(conn, config.load(), reserve=self.agency_reserve(conn, config.load())):
+            lanes = [x for x in lanes if x != "posts"]          # posts only lead to emails: wait while Gmail is paused
+            if not lanes:
+                return None
         if "easy_apply" in lanes:
             targets, lanes = self.easy_apply_targets(conn, lf, regions, lanes, now)
             if not lanes:
                 return None                                     # nothing new anywhere: no AI run, no tokens
+        # 30 Nov: posts rode along every li_fast cycle (10 min): 32 runs, $18.59, 0 emails by 11:40 IST, and its budget
+        # share was gone before US working hours. Posts keep their own watch.posts_interval_min (default 30).
+        if "posts" in lanes and now < float(self.state.get("next_posts") or 0):
+            lanes = [x for x in lanes if x != "posts"]
+            if not lanes:
+                return None
+        if "posts" in lanes:
+            self.state["next_posts"] = now + 60 * int(self.cfg().get("posts_interval_min") or 30)
         if not self.state.get("no_jobboard") and not config.load().get("focus_linkedin"):
             try:
                 from . import jobboard
@@ -600,7 +774,13 @@ class Watcher:
                     lanes.append("board_apply")                 # Job board picks ride along in the same cycle
             except Exception as e:
                 log.warning("li_fast: job board check failed: %s", e)
-        return self._start(conn, "li_fast", lanes=lanes, regions=regions, quick="posts" in lanes, targets=targets)
+        pend = self.state.pop("ai_pending", None) if ("easy_apply" in lanes and not targets) else None
+        self.state.pop("ai_pending", None)
+        started = self._start(conn, "li_fast", lanes=lanes, regions=regions, quick="posts" in lanes, targets=targets,
+                              fast_window=(pend or {}).get("window_s", 0))
+        if started and pend:
+            self.state["ai_search_at"] = pend["at"]             # the hourly gate counts only searches that started
+        return started
 
     def easy_apply_targets(self, conn, lf, regions, lanes, now):
         """Akshay, 11 Nov: only NEW work goes to the AI. -> (targets, lanes).
@@ -619,8 +799,10 @@ class Watcher:
         if lf.get("probe", True) not in (False, "false", "0", 0):
             found = self.li_probe(conn, regions, lf, now)
         if found is None:
-            if redo:          # this cycle: the forms to finish; the next cycle searches again
-                return redo[:cap], lanes
+            # 8 Dec: jobs already queued (a run that could not start gave them back) do not wait for the public list
+            left = redo[:cap] + fresh_queue(conn, cap - len(redo))
+            if left:          # this cycle: the jobs in hand; the next cycle searches again
+                return left, lanes
             # 16 Nov: LinkedIn's public list pauses us (HTTP 429) for 15-60 min now and then. Falling back to an AI
             # search every 10 minutes cost ~$0.37 a cycle for jobs the list shows anyway once it is back (the next
             # good check looks back over the whole gap). So: wait without AI while the last good check is recent;
@@ -635,12 +817,14 @@ class Watcher:
                 return [], [x for x in lanes if x != "easy_apply"]
             if now - float(self.state.get("ai_search_at") or 0) < 3600:
                 return [], [x for x in lanes if x != "easy_apply"]
-            self.state["ai_search_at"] = now
+            # 6 Dec: the AI searches everything posted since the last good check or AI search (+10 min margin), not
+            # just the past hour: the first fallback comes PROBE_WAIT_S (2 h) after a good check, so the hour after
+            # that check was never searched. ai_search_at is set only once the run really starts (li_fast_tick).
+            since = max(float(self.state.get("probe_ok_at") or 0), float(self.state.get("ai_search_at") or 0))
+            self.state["ai_pending"] = {"at": now, "window_s": int(now - since) + 600 if since else 86400}
             return [], lanes
         self.state["pause_said"] = False
-        cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
-        fresh = [q for q in queued(conn, limit=50) if (q.get("first_seen") or "") >= cutoff][:max(0, cap - len(redo))]
-        targets = redo[:cap] + fresh
+        targets = redo[:cap] + fresh_queue(conn, cap - len(redo))
         if not targets:
             lanes = [x for x in lanes if x != "easy_apply"]
             if not self.state.get("quiet_said"):
@@ -676,7 +860,9 @@ class Watcher:
                 ok += 1
                 new += record_cards(conn, region, parse_guest_html(text))
             else:
-                errs.append("%s: HTTP %s" % (region, st or (text or "")[:60]))
+                # the gate's own "paused" answer is not a request to LinkedIn: log it apart from a real 429
+                paused = st == 429 and str(text or "").startswith("LinkedIn paused")
+                errs.append("%s: %s" % (region, "paused" if paused else "HTTP %s" % (st or (text or "")[:60])))
         self.state["probe"] = {"at": db.now_iso(), "ok": bool(ok), "new": len(new), "window_h": round(window / 3600, 1),
                                "errors": errs[:3]}
         if not ok:
@@ -691,8 +877,12 @@ class Watcher:
                                                                  for c in new[:10]]})
         return new
 
-    def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None):
+    def _start(self, conn, kind, lanes, targets=None, quick=False, regions=None, fast_window=0):
         w = self.cfg()
+        if kind != "followups":
+            from . import enginegate      # 5 Dec: Job Hunter Chrome not connected, 8 Dec: Claude login expired
+            if enginegate.blocked(conn):
+                return None
         try:
             if kind == "easy_apply":
                 regions = sorted({t["region"] for t in targets if t.get("region") in GEO}) or w.get("regions")
@@ -709,18 +899,19 @@ class Watcher:
                 tg = [{k: t.get(k) for k in ("job_id", "title", "role", "company", "location", "url", "region")
                        if t.get(k) is not None} for t in (targets or [])]
                 rid = self.start_run("li_fast", db_path=self.db_path, lanes=lanes, regions=regions, fast=True,
-                                     **({"quick": True} if quick else {}), **({"targets": tg} if tg else {}))
+                                     **({"quick": True} if quick else {}), **({"targets": tg} if tg else {}),
+                                     **({"fast_window": int(fast_window)} if fast_window else {}))
                 now_s = db.now_iso()
                 conn.executemany("UPDATE watch_seen SET status='sent', run_id=?, updated_at=? WHERE ext_id=?",
                                  [(rid, now_s, t["ext_id"]) for t in (targets or []) if t.get("ext_id")])
                 conn.executemany("INSERT OR REPLACE INTO app_meta (k, v) VALUES (?, ?)",
                                  [("ea_redo_%d" % t["portal_id"], str(rid)) for t in (targets or [])
                                   if isinstance(t.get("portal_id"), int)])
-            elif kind in ("followups", "linkedin_jobs"):
+            elif kind in ("followups", "linkedin_jobs", "agencies"):
                 rid = self.start_run("auto", db_path=self.db_path, lanes=lanes, regions=regions)
             else:
                 rid = self.start_run("approved", db_path=self.db_path, lanes=lanes)
-            if kind in ("li_fast", "board_apply", "posts", "linkedin_jobs", "easy_apply"):
+            if kind in ("li_fast", "board_apply", "posts", "linkedin_jobs", "easy_apply", "agencies"):
                 self.state["ai_active"] = True                  # gap starts when this run finishes (tick)
             return {"kind": kind, "run_id": rid}
         except runner.AlreadyRunning:

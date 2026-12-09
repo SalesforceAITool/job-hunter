@@ -16,6 +16,7 @@ import html as htmllib
 import logging
 import os
 import re
+import sqlite3
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -36,7 +37,12 @@ SEED_BOARDS = [("greenhouse", "neuraflash"), ("greenhouse", "litmos"), ("greenho
                # answers 404/410 three times is marked dead automatically)
                ("greenhouse", "spauldingridge"), ("greenhouse", "penrodsoftware"), ("greenhouse", "conga"),
                ("lever", "smart-working-solutions"), ("lever", "brillio-2"),
-               ("workable", "two95-international-inc-3"), ("workable", "devsinc-17")]
+               ("workable", "two95-international-inc-3"), ("workable", "devsinc-17"),
+               # 27 Nov (market research): foreign companies with "Salesforce Developer - India (remote)" roles
+               ("lever", "thinkahead"), ("lever", "jumpcloud"), ("greenhouse", "chainguard"), ("lever", "3pillarglobal"),
+               ("workable", "alongside-team"),
+               # 2 Dec (market scan, API checked live): UK/IE games company, "Salesforce Engineer II (Contract)" remote India
+               ("workable", "keywords-intl1")]
 
 _REMOTE = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere|distributed|home[- ]based|virtual", re.I)
 _OPEN = re.compile(r"\bindia\b|anywhere|worldwide|world-wide|global|\bapac\b|asia|international|any location|"
@@ -112,10 +118,21 @@ def board_of(url):
     return plat, tok
 
 
+def _known(conn) -> set:
+    return {(r[0], r[1]) for r in conn.execute("SELECT platform, token FROM career_boards").fetchall()}
+
+
 def ensure_seed(conn):
-    for plat, tok in SEED_BOARDS:
-        conn.execute("INSERT OR IGNORE INTO career_boards (platform, token, added_at, origin, status) VALUES (?,?,?,?,'active')",
-                     (plat, tok, db.now_iso(), "seed"))
+    """4 Dec review: this ran 27 INSERT OR IGNOREs on every refresh; now it writes only boards not stored yet, and a
+    locked database (another lane writing) is skipped - the next refresh adds them."""
+    known = _known(conn)
+    try:
+        for plat, tok in SEED_BOARDS:
+            if (plat, tok) not in known:
+                conn.execute("INSERT OR IGNORE INTO career_boards (platform, token, added_at, origin, status)"
+                             " VALUES (?,?,?,?,'active')", (plat, tok, db.now_iso(), "seed"))
+    except sqlite3.OperationalError as e:
+        log.info("career boards: seeding skipped this time (%s)", e)
 
 
 def discover(conn, url, origin="apply link") -> bool:
@@ -129,12 +146,27 @@ def discover(conn, url, origin="apply link") -> bool:
 
 
 def discover_from_db(conn):
-    """Every Greenhouse/Lever/Ashby apply link any lane ever saved adds that company's board (the flywheel)."""
+    """Every Greenhouse/Lever/Ashby apply link any lane ever saved adds that company's board (the flywheel).
+    4 Dec review: "job board refresh failed: database is locked" up to 15 times a day came from here - an INSERT on
+    each row while the SELECT cursor was still open (WAL: a read transaction that must upgrade to a write gets BUSY
+    at once, the busy timeout never helps). Now the links are read first, only new boards are written, and a lock
+    is skipped (best effort: the next refresh retries) instead of failing the whole refresh."""
+    urls = [u for (u,) in conn.execute(
+        "SELECT DISTINCT apply_url FROM jobs WHERE apply_url LIKE '%greenhouse.io%' OR"
+        " apply_url LIKE '%lever.co%' OR apply_url LIKE '%ashbyhq.com%' OR"
+        " apply_url LIKE '%apply.workable.com%' OR apply_url LIKE '%recruitee.com%'").fetchall()]
+    known = _known(conn)
     n = 0
-    for (u,) in conn.execute("SELECT DISTINCT apply_url FROM jobs WHERE apply_url LIKE '%greenhouse.io%' OR"
-                             " apply_url LIKE '%lever.co%' OR apply_url LIKE '%ashbyhq.com%' OR"
-                             " apply_url LIKE '%apply.workable.com%' OR apply_url LIKE '%recruitee.com%'"):
-        n += discover(conn, u, origin="saved job")
+    for u in urls:
+        b = board_of(u)
+        if not b or (b[0], b[1]) in known:
+            continue
+        known.add((b[0], b[1]))
+        try:
+            n += discover(conn, u, origin="saved job")
+        except sqlite3.OperationalError as e:
+            log.info("career boards: saved-job discovery stopped this time (%s)", e)
+            break
     return n
 
 

@@ -19,7 +19,7 @@ ALL_LANES = ["followups"] + SOURCE_LANES + ["outreach", "agencies", "portal", "e
 ATS_LIKE = ("%greenhouse.io%", "%lever.co%", "%ashbyhq.com%")
 SELECTABLE_LANES = ("followups", "posts", "jobright", "linkedin_jobs", "himalayas", "agencies", "easy_apply", "portal",
                     "board_apply", "submit")
-REGIONS = ("us", "india", "world")
+REGIONS = ("us", "world", "india")      # 27 Nov: outside India first
 BOARD_FORMS_CAP = 6        # engine/prompts/board_apply.md: "at most 6 forms" per run
 FULL_RUN_OFF = ("jobright", "himalayas")
 LINKEDIN_LANES = ("posts", "linkedin_jobs", "easy_apply", "agencies")
@@ -116,7 +116,7 @@ class _Emitter:
 
 
 def start_run(trigger="button", cfg=None, db_path=None, lanes=None, regions=None, targets=None, quick=False,
-              fast=False) -> int:
+              fast=False, fast_window=0) -> int:
     """Create a run row and start its thread. Raises AlreadyRunning.
     lanes: subset of SELECTABLE_LANES to run (None = full default run).
     regions: subset of REGIONS for linkedin_jobs / easy_apply (None = all)."""
@@ -131,6 +131,7 @@ def start_run(trigger="button", cfg=None, db_path=None, lanes=None, regions=None
         cfg["_targets"] = list(targets or [])[:15]   # watch mode: the exact Easy Apply jobs to work on
         cfg["_quick"] = bool(quick)                  # watch mode: short posts pass
         cfg["_li_fast"] = bool(fast)                 # LinkedIn Fast Apply: jobs from the past hour, apply at once
+        cfg["_li_fast_window"] = int(fast_window or 0)   # 6 Dec: AI fallback search looks back over the whole gap
         conn = db.connect(db_path)
         cur = conn.execute("INSERT INTO runs (started_at, status, trigger, stats_json) VALUES (?, 'running', ?, '{}')",
                            (db.now_iso(), trigger))
@@ -161,11 +162,15 @@ def _lane_counts(conn, run_id, lane) -> dict:
     return c
 
 
-def spent_today(conn) -> float:
-    """AI dollars every lane used today (IST), from the lane_finished events."""
+def spent_today(conn, lane=None) -> float:
+    """AI dollars every lane (or one lane) used today (IST), from the lane_finished events."""
     usd = 0.0
-    for (d,) in conn.execute("SELECT data_json FROM events WHERE type='lane_finished' AND substr(ts,1,10)=?",
-                             (db.now_iso()[:10],)):
+    q = "SELECT data_json FROM events WHERE type='lane_finished' AND substr(ts,1,10)=?"
+    args = [db.now_iso()[:10]]
+    if lane:
+        q += " AND lane=?"
+        args.append(lane)
+    for (d,) in conn.execute(q, args):
         try:
             usd += float(json.loads(d or "{}").get("cost_usd") or 0)
         except (TypeError, ValueError):
@@ -173,21 +178,36 @@ def spent_today(conn) -> float:
     return round(usd, 2)
 
 
-def over_budget(conn, cfg=None) -> bool:
-    cap = float(((cfg or config.load()).get("budget") or {}).get("daily_usd") or 0)
-    return bool(cap) and spent_today(conn) >= cap
+def over_budget(conn, cfg=None, lane=None) -> bool:
+    """Today's AI budget used up - or, for lane='posts', the posts share of it (the rest is kept for applying)."""
+    bd = (cfg or config.load()).get("budget") or {}
+    cap = float(bd.get("daily_usd") or 0)
+    if not cap:
+        return False
+    if spent_today(conn) >= cap:
+        return True
+    if lane == "posts":
+        share = bd.get("posts_share", 0.5)
+        share = 0.5 if not isinstance(share, (int, float)) or isinstance(share, bool) else share
+        return spent_today(conn, "posts") >= cap * min(1.0, max(0.0, float(share)))
+    return False
 
 
 def _run_ai_lane(engine, lane, run_id, cfg, emit, stop, db_path, results, started=False, t0=None):
     if not started:
         emit(lane, "lane_started", "Starting %s" % lane)
     t0 = t0 or time.time()
-    if lane != "submit" and over_budget(emit.conn(), cfg):
+    if lane != "submit" and over_budget(emit.conn(), cfg, lane):
         # never blocks the submit lane: that is Akshay's own click on forms already paid for
         data = {"status": "skipped", "counts": _lane_counts(emit.conn(), run_id, lane), "elapsed_s": 0,
                 "reason": "daily AI budget reached"}
-        emit(lane, "warning", "%s skipped: today's AI budget ($%s, Settings) is used up — free checks continue,"
-             " AI lanes resume tomorrow" % (lane, (cfg.get("budget") or {}).get("daily_usd")), "warn")
+        if lane == "posts" and not over_budget(emit.conn(), cfg):
+            data["reason"] = "posts share of today's AI budget reached"
+            emit(lane, "warning", "posts skipped: the posts share of today's AI budget is used; the rest is kept for"
+                 " Easy Apply and the other lanes", "warn")
+        else:
+            emit(lane, "warning", "%s skipped: today's AI budget ($%s, Settings) is used up — free checks continue,"
+                 " AI lanes resume tomorrow" % (lane, (cfg.get("budget") or {}).get("daily_usd")), "warn")
         emit(lane, "lane_finished", "%s skipped" % lane, "warn", data)
         results[lane] = data
         return
@@ -203,13 +223,32 @@ def _run_ai_lane(engine, lane, run_id, cfg, emit, stop, db_path, results, starte
         emit(lane, "error", "Lane crashed: %s" % extra["error"], "error", {"traceback": traceback.format_exc()[-2000:]})
     if stop.is_set() and status == "done":
         status = "stopped"
+    unstarted = False
+    try:      # 5 Dec: the locked Job Hunter Chrome was not open after a reboot; stop paying for runs that can't start
+        from . import chromegate
+        from . import enginegate      # 8 Dec: expired Claude login; jobs of a run that could not work go back
+        if enginegate.login_error(extra.get("error")):
+            unstarted = True
+            enginegate.mark_unstarted(emit.conn(), run_id)
+            enginegate.mark_login_down(emit.conn())
+        elif status == "done" and extra.get("cost_usd"):
+            enginegate.mark_login_ok(emit.conn())
+        if lane in chromegate.CHROME_LANES:
+            if chromegate.lane_hit(emit.conn(), run_id, lane):
+                unstarted = True
+                enginegate.mark_unstarted(emit.conn(), run_id)
+                chromegate.mark_down(emit.conn(), cfg)
+            elif status == "done" and chromegate.lane_used_chrome(emit.conn(), run_id, lane):
+                chromegate.mark_ok(emit.conn())
+    except Exception as e:
+        emit(lane, "warning", "Chrome gate check failed: %s" % e, "warn")
     counts = dict(eng_counts)
     counts.update(_lane_counts(emit.conn(), run_id, lane))
     data = {"status": status, "counts": counts, "elapsed_s": round(time.time() - t0, 1), **extra}
     if lane == "posts":
         try:      # posts this lane listed count as read only if it finished (a crash gives them back)
             from . import seen
-            seen.close_posts(emit.conn(), run_id, status == "done")
+            seen.close_posts(emit.conn(), run_id, status == "done" and not unstarted)
         except Exception as e:
             emit(lane, "warning", "Could not update the read-posts list: %s" % e, "warn")
     level = {"done": "success", "error": "error"}.get(status, "warn")
@@ -433,6 +472,10 @@ def _run_board_apply(engine, run_id, cfg, emit, stop, db_path, results):
             _run_ai_lane(engine, "easy_apply", run_id, dict(cfg, _targets=ea), emit, stop, db_path, results)
     finally:
         try:
+            from . import enginegate
+            if ids and enginegate.unstarted(emit.conn(), run_id):      # no Chrome / no login: not a used try
+                emit.conn().executemany("UPDATE listings SET tries=MAX(COALESCE(tries,1)-1,0) WHERE id=? AND"
+                                        " status='working'", [(i,) for i in ids])
             jobboard.finish(emit.conn(), run_id, ids, since=since, stopped=stop.is_set())
             if stop.is_set():
                 _release_board_queue(emit, "new", "Stopped before it was filled")
@@ -595,7 +638,7 @@ def _run_main(run_id, trigger, cfg, db_path, stop):
                 _skip_lane(emit, "outreach", "no source lane selected", results, "info")
             # agencies only when ticked (never part of the default full run)
             if sel is None or "agencies" not in sel:
-                _skip_lane(emit, "agencies", "only runs when you tick Agencies", results, "info")
+                _skip_lane(emit, "agencies", "runs by itself in UK/US hours (or when you tick Agencies)", results, "info")
             elif stop.is_set():
                 _skip_lane(emit, "agencies", "run stopped", results, "info")
             else:

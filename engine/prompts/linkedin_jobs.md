@@ -8,9 +8,10 @@ Goal: Salesforce technical jobs posted in the last 24h on LinkedIn Jobs → read
 **Usually the run context has a PRE-SCREENED LIST** (the app already searched LinkedIn, dropped old/handled jobs, read every JD, applied the skip rules and saved the jobs). Then skip steps 2–4 and 6's `save_job`: for each listed job open its URL, read only the "Meet the hiring team" section, and do step 5 + `save_contact`/`send_application` with its `job_id`. Steps 2–4 are only for runs without that list.
 1. Chrome setup per the common rules (own tab only).
 2. Lists (do US first):
-   - US remote (`source: "linkedin_us"`): `https://www.linkedin.com/jobs/search/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=103644278&f_WT=2&f_TPR=r86400&sortBy=R`
-   - India remote (`source: "linkedin_india"`): `https://www.linkedin.com/jobs/search/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=102713980&f_WT=2&f_TPR=r86400&sortBy=R`
-   - Worldwide remote (`source: "linkedin_world"`): `https://www.linkedin.com/jobs/search/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=92000000&f_WT=2&f_TPR=r86400&sortBy=R`
+   - US remote (`source: "linkedin_us"`): `https://www.linkedin.com/jobs/search-results/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=103644278&f_WT=2&f_TPR=r86400&sortBy=R&origin=JOB_SEARCH_PAGE_LOCATION_HISTORY`
+   - India remote (`source: "linkedin_india"`): `https://www.linkedin.com/jobs/search-results/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=102713980&f_WT=2&f_TPR=r86400&sortBy=R&origin=JOB_SEARCH_PAGE_LOCATION_HISTORY`
+   - Worldwide remote (`source: "linkedin_world"`): `https://www.linkedin.com/jobs/search-results/?keywords=%22salesforce%22%20(developer%20OR%20engineer)%20NOT%20architect&geoId=92000000&f_WT=2&f_TPR=r86400&sortBy=R&origin=JOB_SEARCH_PAGE_LOCATION_HISTORY`
+   **Check the URL that really loaded** (7 Dec): LinkedIn redirects a job search and in the process can drop `f_WT=2` / `sortBy=DD` and add a salary filter saved on Akshay's account (`f_SAL=...`), which leaves only a couple of already-handled jobs. After the first list loads, read `location.href` with `javascript_tool`: if it contains `f_SAL` or no longer contains `f_WT=2`, navigate once to that same landed URL with every `f_SAL` parameter removed and `&f_WT=2&sortBy=DD` put back, then collect the cards. Do this per search. Never change a LinkedIn setting or his saved search to fix it — only the URL.
    Collect cards with `javascript_tool` (they lazy-load; tested):
 ```js
 await new Promise(r=>setTimeout(r,4000));
