@@ -43,6 +43,51 @@ def _set(conn, k, v):
     conn.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES (?, ?)", (k, str(v)))
 
 
+GATED_KEY = "engine_gated_since"   # 9 Dec: when automatic AI lanes stopped (login expired or Chrome down)
+QUEUE_DAYS = 2                      # watch.fresh_queue offers jobs first seen this recently
+MAX_SHIFT_S = 7 * 86400
+
+
+def gate_start(conn, now=None, since=None):
+    """Remember when the outage began (the first time only)."""
+    if _get(conn, GATED_KEY) is None:
+        now = time.time() if now is None else now
+        _set(conn, GATED_KEY, min(now, since) if since else now)
+
+
+def gate_end(conn, now=None) -> int:
+    """The engine works again: the Easy Apply queue gets back the time it was stopped, so jobs found before or during
+    the outage are not dropped by the 2-day freshness window unseen (9 Dec: the login was down for more than a day
+    and ~20 requeued jobs, most outside India, would have expired untried). -> rows moved."""
+    raw = _get(conn, GATED_KEY)
+    if raw is None:
+        return 0
+    conn.execute("DELETE FROM app_meta WHERE k=?", (GATED_KEY,))
+    from datetime import datetime, timedelta, timezone
+    from . import db
+    now = time.time() if now is None else now
+    try:
+        since = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    shift = min(max(0.0, now - since), MAX_SHIFT_S)
+    if shift < 60:
+        return 0
+    floor = datetime.fromtimestamp(since, timezone.utc) - timedelta(days=QUEUE_DAYS)
+    n = 0
+    for ext, first in conn.execute("SELECT ext_id, first_seen FROM watch_seen WHERE status='queued'").fetchall():
+        dt = db.parse_ts(first)
+        if not dt or dt < floor:
+            continue
+        new = (dt + timedelta(seconds=shift)).astimezone(dt.tzinfo).replace(microsecond=0).isoformat()
+        conn.execute("UPDATE watch_seen SET first_seen=? WHERE ext_id=?", (new, ext))
+        n += 1
+    if n:
+        events.emit(conn, None, "watch", "step", "Easy Apply queue: %d job%s kept fresh for the %.0f h automatic runs"
+                    " were stopped" % (n, "" if n == 1 else "s", shift / 3600), "info", {"count": n})
+    return n
+
+
 def down_until(conn, now=None) -> float:
     """Epoch seconds until which automatic Chrome lanes wait (0 when Chrome is not known to be down)."""
     now = time.time() if now is None else now
@@ -81,6 +126,7 @@ def mark_down(conn, cfg=None, now=None, opener=None) -> float:
     mins = LADDER_MIN[min(strikes, len(LADDER_MIN) - 1)]
     until = now + mins * 60
     _set(conn, UNTIL_KEY, until)
+    gate_start(conn, now)
     _set(conn, STRIKES_KEY, json.dumps({"n": strikes + 1, "at": now}))
     opened = (opener or open_profile)(cfg or {})
     how = ("opened the Job Hunter Chrome profile (%s) — check the Claude extension and LinkedIn are signed in" % opened
@@ -95,6 +141,7 @@ def mark_ok(conn):
     """A Chrome lane ran without the not-connected error: forget the strikes."""
     if _get(conn, STRIKES_KEY) or _get(conn, UNTIL_KEY):
         conn.execute("DELETE FROM app_meta WHERE k IN (?, ?)", (STRIKES_KEY, UNTIL_KEY))
+    gate_end(conn)
 
 
 def _local_state_path():

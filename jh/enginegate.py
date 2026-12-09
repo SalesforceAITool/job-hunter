@@ -38,6 +38,12 @@ def mark_login_down(conn, now=None):
     now = time.time() if now is None else now
     first = chromegate._get(conn, LOGIN_KEY) is None
     chromegate._set(conn, LOGIN_KEY, now + LOGIN_WAIT_S)
+    began = None
+    if not first:                  # an outage that began before this build: date it from its first warning
+        r = conn.execute("SELECT MAX(ts) FROM events WHERE message LIKE 'Claude login on this laptop%'").fetchone()
+        dt = db.parse_ts(r[0]) if r else None
+        began = dt.timestamp() if dt else None
+    chromegate.gate_start(conn, now, since=began)
     if first:                      # once per outage, not once per try
         events.emit(conn, None, "watch", "warning", "Claude login on this laptop has expired: no AI lane can run. Open a"
                     " terminal here, run  claude auth login  and sign in. Job Hunter tries again every 30 min"
@@ -46,6 +52,7 @@ def mark_login_down(conn, now=None):
 
 def mark_login_ok(conn):
     conn.execute("DELETE FROM app_meta WHERE k=?", (LOGIN_KEY,))
+    chromegate.gate_end(conn)
 
 
 def blocked(conn, now=None) -> str:

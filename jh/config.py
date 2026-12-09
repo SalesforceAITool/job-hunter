@@ -186,6 +186,9 @@ OLD_ADDRESS = "akshay.verma2784@gmail.com"
 NEW_ADDRESS = "akshay.verma0031@gmail.com"
 
 
+SENDER_STEP = "2026-12-09-sender"
+
+
 def _migrate(raw: dict) -> bool:
     """One-time changes to a saved config.json (True = changed, written back once)."""
     done = raw.get("migrations") if isinstance(raw.get("migrations"), list) else []
@@ -198,6 +201,11 @@ def _migrate(raw: dict) -> bool:
         _m_email_0031(raw)
         done = done + ["2026-12-09"]
         changed = True
+    if SENDER_STEP not in done:
+        moved, finished = _m_sender_0031(raw)
+        changed = changed or moved or finished
+        if finished:
+            done = done + [SENDER_STEP]
     if changed:
         raw["migrations"] = done
     return changed
@@ -217,34 +225,57 @@ def _m_regions(raw):
     raw["agencies"] = ag
 
 
+def _norm_addr(a):
+    return str(a or "").strip().lower()
+
+
 def _m_email_0031(raw):
     """2026-12-09 (Akshay: "emails are not going from akshay.verma2784 — use akshay.verma0031"): 0031 becomes the
-    application email, the main sending Gmail and the daily report address. The 2784 account is kept (with its app
-    password) in email.accounts[] but switched off; a 0031 entry already in email.accounts[] moves up to main."""
-    old, new = OLD_ADDRESS, NEW_ADDRESS
-    norm = lambda a: str(a or "").strip().lower()
+    application email and the daily report address straight away. The sending account moves in _m_sender_0031."""
+    old, new, norm = OLD_ADDRESS, NEW_ADDRESS, _norm_addr
     prof = raw.get("profile") if isinstance(raw.get("profile"), dict) else None
     if prof is not None and norm(prof.get("email")) == old:
         prof["email"] = new
     dr = raw.get("daily_report") if isinstance(raw.get("daily_report"), dict) else None
-    if dr is not None and norm(dr.get("to")) == old:
-        dr["to"] = ""                                  # empty = the main sending Gmail (0031)
+    em = raw.get("email") if isinstance(raw.get("email"), dict) else {}
+    if dr is not None and (norm(dr.get("to")) == old or (not dr.get("to") and norm(em.get("address")) == old)):
+        dr["to"] = new                                 # he reads 0031, whichever account still sends
+
+
+def _m_sender_0031(raw):
+    """-> (changed, finished). 0031 becomes the main sending Gmail only once its app password is in config (Settings
+    -> other Gmail accounts). Until then 2784 keeps sending: the first version of this migration (build 2026-12-09.1)
+    switched to 0031 with an empty password, which stopped every email, nudge, reply check and the daily report (QA,
+    9 Dec). After the switch 2784 stays on, only so its own threads get their nudges and its replies are read; new
+    mail goes from the main account (sendguard.pick)."""
+    old, new, norm = OLD_ADDRESS, NEW_ADDRESS, _norm_addr
     em = raw.get("email") if isinstance(raw.get("email"), dict) else None
-    if em is None or norm(em.get("address")) != old:
-        return
+    if em is None:
+        return False, True
     accs = [a for a in (em.get("accounts") or []) if isinstance(a, dict)]
-    mine = next((a for a in accs if norm(a.get("address")) == new), None)
-    rest = [a for a in accs if a is not mine and norm(a.get("address")) != old]
-    old_entry = {"address": old, "app_password": em.get("app_password") or "", "on": False,
-                 "note": "switched off 2026-12-09: emails were not going out from this account"}
-    em["address"] = new
-    em["app_password"] = (mine or {}).get("app_password") or ""
-    if mine and mine.get("from_name"):
+    pw = lambda a: str((a or {}).get("app_password") or "").strip()
+    olds = [a for a in accs if norm(a.get("address")) == old]
+    changed = False
+    if norm(em.get("address")) == new and not pw(em) and olds and pw(olds[0]):     # repair build 2026-12-09.1
+        em["address"], em["app_password"] = old, pw(olds[0])
+        em["accounts"] = accs = [a for a in accs if a is not olds[0]]
+        changed = True
+    if norm(em.get("address")) != old:
+        return changed, True
+    mine = next((a for a in accs if norm(a.get("address")) == new and pw(a)), None)
+    if not mine:
+        return changed, False                           # wait for the 0031 app password; 2784 keeps sending
+    rest = [a for a in accs if a is not mine and norm(a.get("address")) not in (old, new)]
+    old_entry = {"address": old, "app_password": pw(em), "on": True,
+                 "note": "main until 2026-12-09; kept for its own threads (nudges, replies), no new mail"}
+    em["address"], em["app_password"] = new, pw(mine)
+    if mine.get("from_name"):
         em["from_name"] = mine["from_name"]
     em["accounts"] = rest + [old_entry]
     own = [a for a in (em.get("own_addresses") or []) if isinstance(a, str)]
     if old not in [norm(a) for a in own]:
         em["own_addresses"] = own + [old]               # still his own: never a recipient, never a "reply"
+    return True, True
 
 
 def _write(p: Path, cfg: dict):

@@ -2,6 +2,17 @@
 
 Newest first. Written by the daily check (docs/DAILY_CHECK.md).
 
+## 2026-12-09 (daily review, build 2026-12-09.2)
+- Found: Claude login on the Dell expired 8 Dec ~10:07 IST, every AI lane fails at $0 since (0 applications, 0 first
+  emails in 24 h). Laptop off 8 Dec 18:07 to 9 Dec 09:57. Job Hunter Chrome (d53a08f8) not connected. 2784 does send
+  (4 nudges accepted today, cap 8). Build 2026-12-09.1 would have stopped ALL email: 0031 main with no app password,
+  2784 off. The laptop is not a git checkout, so the hourly pull does nothing.
+- Done: 741944e (0031 switch waits for its app password; 2784 keeps sending; new mail only from the main account),
+  4a1607c (queued Easy Apply jobs keep their 2-day window while the engine is stopped). Deployed by copy, takeover 11:51.
+- Akshay must: `claude auth login` on the Dell; open the Job Hunter Chrome; add the 0031 app password in Settings ->
+  other Gmail accounts; optional: docs/LAPTOP_GIT_SETUP.md.
+- Verify tomorrow: AI runs cost > $0 again; "Easy Apply queue: N jobs kept fresh" event; report arrived in 0031.
+
 ## 2026-12-09 (setup)
 - Found: the Dell laptop sends from akshay.verma2784@gmail.com and its emails do not go out; no daily report reached
   akshay.verma0031@gmail.com in the last 14 days.

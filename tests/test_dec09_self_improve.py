@@ -17,19 +17,43 @@ class EmailMigration(TempData, unittest.TestCase):
         config.config_path().write_text(json.dumps(raw), encoding="utf-8")
         return config.load(), json.loads(config.config_path().read_text(encoding="utf-8"))
 
-    def test_2784_becomes_0031_and_old_account_kept_off(self):
+    def test_without_0031_password_2784_keeps_sending_then_switches(self):
         cfg, saved = self._load({"migrations": ["2026-11-27"], "profile": {"email": OLD},
-                                 "daily_report": {"to": OLD},
-                                 "email": {"address": OLD, "app_password": "old-pw", "accounts": []}})
+                                 "daily_report": {"to": ""},
+                                 "email": {"address": OLD, "app_password": "old-pw"}})
         self.assertEqual(cfg["profile"]["email"], NEW)
-        self.assertEqual(cfg["email"]["address"], NEW)
-        self.assertEqual(cfg["email"]["app_password"], "")
-        self.assertEqual(cfg["daily_report"]["to"], "")
-        old = [a for a in cfg["email"]["accounts"] if a["address"] == OLD][0]
-        self.assertFalse(old["on"])
-        self.assertEqual(old["app_password"], "old-pw")          # nothing he entered is thrown away
-        self.assertIn(OLD, cfg["email"]["own_addresses"])
+        self.assertEqual(cfg["daily_report"]["to"], NEW)
+        self.assertEqual((cfg["email"]["address"], cfg["email"]["app_password"]), (OLD, "old-pw"))
+        from jh import sendguard
+        self.assertEqual([a["address"] for a in sendguard.accounts(cfg)], [OLD])     # never zero accounts
         self.assertIn("2026-12-09", saved["migrations"])
+        self.assertNotIn(config.SENDER_STEP, saved["migrations"])
+        saved["email"]["accounts"] = [{"address": NEW, "app_password": "new-pw"}]     # Settings, later
+        cfg, saved = self._load(saved)
+        self.assertEqual((cfg["email"]["address"], cfg["email"]["app_password"]), (NEW, "new-pw"))
+        old = [a for a in cfg["email"]["accounts"] if a["address"] == OLD][0]
+        self.assertTrue(old["on"])
+        self.assertEqual(old["app_password"], "old-pw")
+        self.assertIn(OLD, cfg["email"]["own_addresses"])
+        self.assertIn(config.SENDER_STEP, saved["migrations"])
+
+    def test_repairs_the_first_version_that_left_no_sender(self):
+        cfg, saved = self._load({"migrations": ["2026-11-27", "2026-12-09"], "email": {
+            "address": NEW, "app_password": "",
+            "accounts": [{"address": OLD, "app_password": "old-pw", "on": False}]}})
+        self.assertEqual((cfg["email"]["address"], cfg["email"]["app_password"]), (OLD, "old-pw"))
+        self.assertEqual(cfg["email"]["accounts"], [])
+
+    def test_new_mail_only_from_main_account_threads_keep_theirs(self):
+        from jh import sendguard
+        cfg = {"email": {"address": NEW, "app_password": "n",
+                         "accounts": [{"address": OLD, "app_password": "o", "on": True}]}}
+        conn = db.connect()
+        for _ in range(3):
+            acct, _why = sendguard.pick(conn, cfg, ignore_gap=True)
+            self.assertEqual(acct["address"], NEW)
+        acct, _why = sendguard.pick(conn, cfg, prefer=OLD, ignore_gap=True)
+        self.assertEqual(acct["address"], OLD)
 
     def test_0031_entry_moves_up_with_its_password(self):
         cfg, _ = self._load({"migrations": ["2026-11-27"], "email": {
@@ -37,6 +61,7 @@ class EmailMigration(TempData, unittest.TestCase):
             "accounts": [{"address": NEW, "app_password": "new-pw"}, {"address": "x@gmail.com", "app_password": "x"}]}})
         self.assertEqual((cfg["email"]["address"], cfg["email"]["app_password"]), (NEW, "new-pw"))
         self.assertEqual([a["address"] for a in cfg["email"]["accounts"]], ["x@gmail.com", OLD])
+        self.assertTrue(cfg["email"]["accounts"][-1]["on"])
 
     def test_already_0031_untouched_and_runs_once(self):
         cfg, saved = self._load({"migrations": ["2026-11-27"], "email": {"address": NEW, "app_password": "p"}})
@@ -50,7 +75,7 @@ class EmailMigration(TempData, unittest.TestCase):
         cfg, saved = self._load({"email": {"address": OLD}})
         self.assertEqual(saved["migrations"], ["2026-11-27", "2026-12-09"])
         self.assertEqual(cfg["agencies"]["focus"], "outside")
-        self.assertEqual(cfg["email"]["address"], NEW)
+        self.assertEqual(cfg["email"]["address"], OLD)          # no 0031 password yet: 2784 keeps sending
 
 
 class HostLock(TempData, unittest.TestCase):
