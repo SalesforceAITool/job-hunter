@@ -2,6 +2,14 @@
 
 Newest first. Written by the daily check (docs/DAILY_CHECK.md).
 
+## 2026-12-09 (self-check moves to the laptop, build 2026-12-09.3)
+- Done: jh/doctor.py — every day at 7 AM IST (and Settings → Daily report → "Run self-check now") Job Hunter starts
+  Claude Code on the Dell with engine/prompts/doctor.md and a context file from the database; code + database are
+  snapshotted first and code that no longer imports is put back. The cloud schedule is switched off.
+- Needs on the Dell: this build copied there (the laptop is not a git checkout) and `claude auth login` done — the
+  self-check uses the same Claude login as the AI lanes.
+- Verify tomorrow: a "Daily self-check" section in the report and an entry "(laptop check)" in this log.
+
 ## 2026-12-09 (daily review, build 2026-12-09.2)
 - Found: Claude login on the Dell expired 8 Dec ~10:07 IST, every AI lane fails at $0 since (0 applications, 0 first
   emails in 24 h). Laptop off 8 Dec 18:07 to 9 Dec 09:57. Job Hunter Chrome (d53a08f8) not connected. 2784 does send
