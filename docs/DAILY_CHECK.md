@@ -26,6 +26,8 @@ Gmail connector of akshay.verma0031@gmail.com). It is also the place where a per
    - `subject:"Job Hunter" from:me newer_than:2d` — the latest daily report. Parse the `JH-HEALTH` line.
      **No report** = a blocker in itself: the laptop was off/asleep, the app was closed, or no Gmail account could
      send (no app password for 0031 yet). Say which is most likely from the last report you have.
+     `JH-HEALTH.git_checkout` false = the laptop cannot pull fixes by itself: ask Akshay to run the one-time
+     setup in docs/LAPTOP_GIT_SETUP.md (until then, fixes reach the laptop only when someone copies them).
    - Recruiter replies, interview invites, assessments, rejections (`newer_than:2d -from:me`, skip newsletters,
      LinkedIn job alerts and Google security mail).
    - Bounces and limits: `from:mailer-daemon OR subject:"Delivery Status Notification" newer_than:2d`.

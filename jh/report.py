@@ -205,7 +205,8 @@ def health(s, cfg=None) -> dict:
         gaps_min += int((db.parse_ts(g[1]) - db.parse_ts(g[0])).total_seconds() // 60)
     accounts = [{"address": x.get("address"), "ready": bool(x.get("ready")), "paused": bool(x.get("paused_until")),
                  "sent_today": x.get("sent_today")} for x in s.get("accounts") or []]
-    return {"build": BUILD, "host": host, "window": [s["start"], s["end"]], "applied": s.get("applied", 0),
+    from . import selfupdate
+    return {"build": BUILD, "host": host, "git_checkout": (selfupdate.ROOT / ".git").exists(), "window": [s["start"], s["end"]], "applied": s.get("applied", 0),
             "easy_apply": len(s.get("easy_apply") or []), "portals": len(s.get("portals") or []),
             "emails": len(s.get("emails") or []), "followups": len(s.get("nudges") or []),
             "replies": len(s.get("replies") or []), "not_sent": len(s.get("not_sent") or []),

@@ -141,6 +141,7 @@ class ReportProblems(TempData, unittest.TestCase):
         h = json.loads(line[len("JH-HEALTH "):])
         self.assertEqual(h["problems"][0]["count"], 3)
         self.assertIn("build", h)
+        self.assertIn("git_checkout", h)
         self.assertIn("JH-HEALTH", html_body)
 
 
