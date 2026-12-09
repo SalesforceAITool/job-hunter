@@ -398,6 +398,11 @@ class Watcher:
     def start(self):
         if self.thread and self.thread.is_alive():
             return
+        try:                                      # 9 Dec: lock Job Hunter to the laptop it first starts on (the Dell)
+            from . import hostlock
+            hostlock.claim()
+        except Exception as e:
+            log.warning("host lock: %s", e)
         self.thread = threading.Thread(target=self._loop, name="jh-watch", daemon=True)
         self.thread.start()
 
@@ -408,6 +413,8 @@ class Watcher:
         n = 0
         while not self.stop.wait(TICK_S):
             n += 1
+            if not self.host_ok():
+                continue
             try:
                 self.tick()
             except Exception as e:   # never let the dispatcher die
@@ -426,6 +433,23 @@ class Watcher:
                 except Exception as e:
                     log.exception("self-update check failed: %s", e)
 
+    def host_ok(self, now=None):
+        """9 Dec (jh/hostlock.py): only the run_host laptop runs lanes, sends mail and the report by itself."""
+        from . import hostlock
+        ok, why = hostlock.check()
+        if ok:
+            return True
+        now = time.time() if now is None else now
+        if "host_warned" not in self.state or now - self.state["host_warned"] >= 3600:
+            self.state["host_warned"] = now
+            log.warning(why)
+            conn = db.connect(self.db_path)
+            try:
+                events.emit(conn, None, "watch", "warning", why, "warn")
+            finally:
+                conn.close()
+        return False
+
     def outbox_tick(self):
         """27 Nov: send at most one queued email / nudge (jh/outbox.py), spaced out over the Gmail accounts."""
         from . import outbox
@@ -443,6 +467,13 @@ class Watcher:
         from . import selfupdate
         if self.state.get("no_jobboard") or runner.is_running():
             return None
+        pulled = selfupdate.git_pull_tick(self.state)       # 9 Dec: fixes pushed to GitHub reach the laptop by themselves
+        if pulled:
+            conn = db.connect(self.db_path)
+            try:
+                events.emit(conn, None, "watch", "step", "Downloaded the latest Job Hunter code from GitHub (%s)" % pulled, "info")
+            finally:
+                conn.close()
         new = selfupdate.pending()
         if not new or self.state.get("update_failed") == new:
             return None

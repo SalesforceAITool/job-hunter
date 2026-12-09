@@ -290,7 +290,7 @@ def form_helper_js():
 
 
 def profile_email(cfg=None):
-    """The application email from Settings (profile.email). Akshay, 8 Nov: akshay.verma2784@gmail.com from now on."""
+    """The application email from Settings (profile.email). Akshay, 9 Dec: akshay.verma0031@gmail.com (2784 did not send)."""
     try:
         from . import config as _cfgmod
         cfg = cfg or _cfgmod.load()

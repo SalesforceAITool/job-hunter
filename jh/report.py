@@ -154,6 +154,12 @@ def collect(conn, start, end) -> dict:
         "replies": one("SELECT COUNT(*) FROM replies"),
     }
     out["applied"] = len(out["easy_apply"]) + len(out["portals"])
+    try:
+        out["reply_status"] = {r[0] or "other": r[1] for r in conn.execute(
+            "SELECT category, COUNT(*) FROM replies GROUP BY category").fetchall()}
+    except Exception:
+        out["reply_status"] = {}
+    out["problems"] = problems(conn, a, b)
     # 27 Nov: the outbox and each Gmail account (sent today / cap / paused) - sending problems show up the same day
     try:
         from . import outbox, sendguard
@@ -163,6 +169,51 @@ def collect(conn, start, end) -> dict:
         log.warning("report: sending status: %s", e)
         out["outbox_waiting"], out["accounts"] = 0, []
     return out
+
+
+_NUM_RX = re.compile(r"\b\d[\d,.:]*\b|https?://\S+|[\w.+-]+@[\w.-]+")
+
+
+def problems(conn, a, b, limit=15) -> list:
+    """9 Dec (self-improving Job Hunter): what went wrong in [a, b) — errors and warnings grouped by lane and message
+    (numbers, links and addresses blanked), most frequent first: [{lane, level, count, message, last}]."""
+    groups = {}
+    for lane, level, msg, ts in conn.execute(
+            "SELECT lane, level, message, ts FROM events WHERE ts>=? AND ts<? AND (level='error' OR level='warn'"
+            " OR type='warning') ORDER BY ts", (a, b)):
+        text = re.sub(r"\s+", " ", str(msg or "")).strip()
+        if not text:
+            continue
+        key = (lane or "", level or "", _NUM_RX.sub("#", text)[:140])
+        g = groups.setdefault(key, {"lane": lane or "", "level": level or "", "count": 0, "message": text[:240]})
+        g["count"] += 1
+        g["message"], g["last"] = text[:240], ts
+    out = sorted(groups.values(), key=lambda g: (g["level"] != "error", -g["count"]))
+    return out[:limit]
+
+
+def health(s, cfg=None) -> dict:
+    """Machine-readable summary at the end of the report email (read by the daily check, see docs/DAILY_CHECK.md)."""
+    from . import BUILD
+    try:
+        from . import hostlock
+        host = hostlock.this_host()
+    except Exception:
+        host = ""
+    gaps_min = 0
+    for g in s.get("gaps") or []:
+        gaps_min += int((db.parse_ts(g[1]) - db.parse_ts(g[0])).total_seconds() // 60)
+    accounts = [{"address": x.get("address"), "ready": bool(x.get("ready")), "paused": bool(x.get("paused_until")),
+                 "sent_today": x.get("sent_today")} for x in s.get("accounts") or []]
+    return {"build": BUILD, "host": host, "window": [s["start"], s["end"]], "applied": s.get("applied", 0),
+            "easy_apply": len(s.get("easy_apply") or []), "portals": len(s.get("portals") or []),
+            "emails": len(s.get("emails") or []), "followups": len(s.get("nudges") or []),
+            "replies": len(s.get("replies") or []), "not_sent": len(s.get("not_sent") or []),
+            "waiting": len(s.get("waiting") or []), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
+            "off_min": gaps_min, "accounts": accounts, "reply_status": s.get("reply_status") or {},
+            "totals": s.get("totals") or {},
+            "problems": [{"lane": p["lane"], "level": p["level"], "count": p["count"], "message": p["message"][:200]}
+                         for p in (s.get("problems") or [])]}
 
 
 def _span(g):
@@ -237,12 +288,22 @@ def render(s, title_day=None) -> tuple:
         acc_rows.append(("", "%d email(s) waiting in the outbox (they go out by themselves, spaced out)"
                          % s["outbox_waiting"], ""))
     sections.append(("Sending accounts", acc_rows))
+    sections.append(("Problems Job Hunter hit (the daily check fixes these)", [
+        ("%d×" % p["count"], "[%s] %s" % (p["lane"] or "app", p["message"]), "") for p in s.get("problems") or []]))
     sections.append(("Emails that did not go out", [
         (_when(m["sent_at"]), "%s → %s: %s" % (_company(m["company"]), m["email"] or "?", m["why"]), "")
         for m in s["not_sent"]]))
     t = s["totals"]
     totals = ("Since Job Hunter started: %d Easy Apply submitted, %d portal applications, %d recruiter emails, %d replies."
               % (t["easy_apply"], t["portals"], t["emails"], t["replies"]))
+    rs = s.get("reply_status") or {}
+    if rs:
+        totals += " Replies by type: " + ", ".join("%s %d" % (k.replace("_", " "), v)
+                                                   for k, v in sorted(rs.items(), key=lambda x: -x[1])) + "."
+    hl = health(s)
+    footer = "Sent by Job Hunter on %s (build %s). Change the time or address in Settings → Daily report." % (
+        hl["host"] or "the Dell laptop", hl["build"])
+    machine = "JH-HEALTH " + json.dumps(hl, separators=(",", ":"), default=str)
 
     # ---- plain text
     lines = ["Job Hunter — daily report", _label_window(s), ""]
@@ -256,7 +317,7 @@ def render(s, title_day=None) -> tuple:
             lines.append("  %s  %s%s" % (when, what, ("\n      " + url) if url else ""))
         if len(rows) > LIST_MAX:
             lines.append("  … and %d more (open Job Hunter for the full list)" % (len(rows) - LIST_MAX))
-    lines += ["", totals, "", "Sent by Job Hunter on the Dell laptop. Change the time or address in Settings → Daily report."]
+    lines += ["", totals, "", footer, "", machine]
     text = "\n".join(lines)
 
     # ---- html
@@ -285,8 +346,8 @@ def render(s, title_day=None) -> tuple:
         if len(rows) > LIST_MAX:
             body.append('<div style="color:#888">… and %d more (open Job Hunter for the full list)</div>' % (len(rows) - LIST_MAX))
     body.append('<p style="margin-top:22px;color:#444">%s</p>' % e(totals))
-    body.append('<p style="color:#999;font-size:12px">Sent by Job Hunter on the Dell laptop. '
-                'Change the time or address in Settings → Daily report.</p></div>')
+    body.append('<p style="color:#999;font-size:12px">%s</p>' % e(footer))
+    body.append('<pre style="color:#bbb;font-size:10px;white-space:pre-wrap">%s</pre></div>' % e(machine))
     return subject, text, "".join(body)
 
 

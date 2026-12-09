@@ -103,7 +103,10 @@ DEFAULTS = {
         "chrome_device_id": "",
         "chrome_profile_dir": "",   # Job Hunter Chrome profile folder (chrome://version "Profile Path", e.g. "Profile 2"): opened at boot
     },
-    "migrations": ["2026-11-27"],   # one-time config.json updates already applied (jh/config._migrate)
+    "migrations": ["2026-11-27", "2026-12-09"],   # one-time config.json updates already applied (jh/config._migrate)
+    # Akshay, 9 Dec: Job Hunter runs ONLY on the Dell laptop. Empty = this laptop's name is filled in on the first
+    # start (jh/hostlock.py); on any other computer (the same data folder copied or synced) nothing runs by itself.
+    "run_host": "",
     "profile": {
         "name": "Akshay Kumar Verma",
         "email": "akshay.verma0031@gmail.com",
@@ -176,16 +179,31 @@ def load(path=None) -> dict:
     return _deep_merge(DEFAULTS, raw if isinstance(raw, dict) else {})
 
 
-MIGRATIONS = ["2026-11-27"]
+MIGRATIONS = ["2026-11-27", "2026-12-09"]
+OLD_ADDRESS = "akshay.verma2784@gmail.com"
+NEW_ADDRESS = "akshay.verma0031@gmail.com"
 
 
 def _migrate(raw: dict) -> bool:
-    """One-time changes to a saved config.json (True = changed, written back once).
-    2026-11-27 (Akshay: "focus first on outside India"): regions us > world > india, agencies for clients outside
-    India, pitched and followed up by themselves."""
+    """One-time changes to a saved config.json (True = changed, written back once)."""
     done = raw.get("migrations") if isinstance(raw.get("migrations"), list) else []
-    if "2026-11-27" in done:
-        return False
+    changed = False
+    if "2026-11-27" not in done:
+        _m_regions(raw)
+        done = done + ["2026-11-27"]
+        changed = True
+    if "2026-12-09" not in done:
+        _m_email_0031(raw)
+        done = done + ["2026-12-09"]
+        changed = True
+    if changed:
+        raw["migrations"] = done
+    return changed
+
+
+def _m_regions(raw):
+    """2026-11-27 (Akshay: "focus first on outside India"): regions us > world > india, agencies for clients outside
+    India, pitched and followed up by themselves."""
     ap = raw.get("autopilot") if isinstance(raw.get("autopilot"), dict) else {}
     regs = [r for r in (ap.get("regions") or []) if r in ("us", "world", "india")]
     ap["regions"] = ["us"] + [r for r in ("world", "india") if r in regs or not regs]
@@ -195,8 +213,36 @@ def _migrate(raw: dict) -> bool:
     ag = raw.get("agencies") if isinstance(raw.get("agencies"), dict) else {}
     ag["focus"] = "outside"
     raw["agencies"] = ag
-    raw["migrations"] = done + ["2026-11-27"]
-    return True
+
+
+def _m_email_0031(raw):
+    """2026-12-09 (Akshay: "emails are not going from akshay.verma2784 — use akshay.verma0031"): 0031 becomes the
+    application email, the main sending Gmail and the daily report address. The 2784 account is kept (with its app
+    password) in email.accounts[] but switched off; a 0031 entry already in email.accounts[] moves up to main."""
+    old, new = OLD_ADDRESS, NEW_ADDRESS
+    norm = lambda a: str(a or "").strip().lower()
+    prof = raw.get("profile") if isinstance(raw.get("profile"), dict) else None
+    if prof is not None and norm(prof.get("email")) == old:
+        prof["email"] = new
+    dr = raw.get("daily_report") if isinstance(raw.get("daily_report"), dict) else None
+    if dr is not None and norm(dr.get("to")) == old:
+        dr["to"] = ""                                  # empty = the main sending Gmail (0031)
+    em = raw.get("email") if isinstance(raw.get("email"), dict) else None
+    if em is None or norm(em.get("address")) != old:
+        return
+    accs = [a for a in (em.get("accounts") or []) if isinstance(a, dict)]
+    mine = next((a for a in accs if norm(a.get("address")) == new), None)
+    rest = [a for a in accs if a is not mine and norm(a.get("address")) != old]
+    old_entry = {"address": old, "app_password": em.get("app_password") or "", "on": False,
+                 "note": "switched off 2026-12-09: emails were not going out from this account"}
+    em["address"] = new
+    em["app_password"] = (mine or {}).get("app_password") or ""
+    if mine and mine.get("from_name"):
+        em["from_name"] = mine["from_name"]
+    em["accounts"] = rest + [old_entry]
+    own = [a for a in (em.get("own_addresses") or []) if isinstance(a, str)]
+    if old not in [norm(a) for a in own]:
+        em["own_addresses"] = own + [old]               # still his own: never a recipient, never a "reply"
 
 
 def _write(p: Path, cfg: dict):

@@ -8,7 +8,13 @@ Now the watcher compares the BUILD in jh/__init__.py on disk with the one it loa
 and no run is going, it checks that the new code imports cleanly (a separate python process), starts a fresh copy of
 the app that waits for the port to be free (app.py --takeover), and exits. A new build that does not import is
 never started: the old process keeps running and says why.
+
+9 Dec ("if something is not working, fix it the next day"): fixes are made in GitHub by the daily check. When the app
+folder is a git checkout, git_pull_tick() fast-forwards it from GitHub once an hour while no run is going; the BUILD
+check above then restarts into it. Local edits or a diverged branch -> nothing is pulled (only logged).
 """
+import shutil
+import time
 import logging
 import os
 import re
@@ -77,3 +83,37 @@ def restart(exit_fn=None, py=None, root=None):
     log.info("restarting: running %s, new build %s", BUILD, new)
     (exit_fn or os._exit)(0)
     return True, None
+
+
+PULL_EVERY_S = 3600
+
+
+def git_pull(root=None, timeout=120, run=None):
+    """(changed, note): `git pull --ff-only` in the app folder. Never merges, never discards local edits."""
+    root = Path(root or ROOT)
+    if not (root / ".git").exists() or not (run or shutil.which("git")):
+        return False, "not a git checkout"
+    run = run or subprocess.run
+    kw = {"cwd": str(root), "capture_output": True, "text": True, "timeout": timeout,
+          "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    try:
+        before = run(["git", "rev-parse", "HEAD"], **kw).stdout.strip()
+        r = run(["git", "pull", "--ff-only", "--quiet"], **kw)
+        after = run(["git", "rev-parse", "HEAD"], **kw).stdout.strip()
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout or "git pull failed").strip()[-300:]
+    return (bool(after) and after != before), after[:8]
+
+
+def git_pull_tick(state, now=None, **kw):
+    """At most once an hour: pull; -> the new commit (short) when the code changed, else None."""
+    now = time.time() if now is None else now
+    if now - state.get("git_pull_at", 0) < PULL_EVERY_S:
+        return None
+    state["git_pull_at"] = now
+    changed, note = git_pull(**kw)
+    if not changed and note and note != "not a git checkout" and len(note) != 8:
+        log.warning("git pull: %s", note)
+    return note if changed else None
