@@ -18,7 +18,7 @@ Akshay looked at his "Ready to submit" list in the Job Hunter dashboard and clic
    2. Easy Apply: click **Easy Apply**, then go step by step. Portal: fill the form top to bottom.
       - On every step, list its questions, then call `lookup_answers`, fill, and call `record_answers`, as in the standard-answers section. Use the queue item's `answers` first: they are exactly what was filled before.
       - Resume: upload `resume_path` as in the Easy Apply lane's resume-upload steps. If that is impossible, keep his most recent resume that is already on LinkedIn.
-   3. On the final **Review** page: check that nothing is blank or in error, that the **email is akshay.verma0031@gmail.com** (never akshay.kumar2783@gmail.com (his LinkedIn login email) — select 0031 in LinkedIn's email dropdown; if it isn't offered → `mark_submit_failed(portal_id, "email: add akshay.verma0031@gmail.com to LinkedIn")`), and untick "Follow <company>".
+   3. On the final **Review** page: check that nothing is blank or in error, that the **email is {{LINKEDIN_EMAIL}} in LinkedIn Easy Apply** (select it in LinkedIn's email dropdown; if it isn't offered → `mark_submit_failed(portal_id, "email: add {{LINKEDIN_EMAIL}} to LinkedIn")`) **and akshay.verma0031@gmail.com in portal forms** (never akshay.kumar2783@gmail.com, his LinkedIn login email), and untick "Follow <company>".
    4. Click **Submit application** (or the form's final Submit button) once.
    5. Wait 3–5 s and read the result. On "Your application was sent" / "Application submitted" / "Thank you for applying", call `mark_submitted(portal_id, "<the text you saw>")`. Close the dialog and the tab.
    6. An error, or a required field you can't fill → `mark_submit_failed(portal_id, "<reason>")` and leave the tab open.

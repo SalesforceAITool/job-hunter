@@ -48,8 +48,9 @@ This overrides "stop at Review", "never click Submit" and "leave the tab open fo
 - Right after that answer, on the same open form: untick "Follow <company>", tick the required certification /
   privacy-acknowledgement / data-processing consent boxes of THIS application (never marketing, newsletter or
   talent-community boxes), check that no required field is blank or in error **and that the email shown is
-  akshay.verma0031@gmail.com** (any other address, e.g. akshay.kumar2783@gmail.com (his LinkedIn login email) → go back and select 0031; not
-  available → `mark_submit_failed(portal_id, "email: add akshay.verma0031@gmail.com to LinkedIn")`), then click **Submit application**
+  {{LINKEDIN_EMAIL}} in LinkedIn Easy Apply / akshay.verma0031@gmail.com in portal forms** (any other address, e.g.
+  akshay.kumar2783@gmail.com (his LinkedIn login email) → go back and select the right one; not offered in LinkedIn's
+  dropdown → `mark_submit_failed(portal_id, "email: add {{LINKEDIN_EMAIL}} to LinkedIn")`), then click **Submit application**
   (or the form's final Submit button) **once**.
 - Wait 3–5 s and read the result. On "Your application was sent" / "Application submitted" / "Thank you for applying"
   → `mark_submitted(portal_id, "<the text you saw>")`, close the dialog and that tab, and continue with the next job.
@@ -299,6 +300,18 @@ def profile_email(cfg=None):
         return "akshay.verma0031@gmail.com"
 
 
+def linkedin_email(cfg=None):
+    """The address to pick in LinkedIn Easy Apply's email dropdown (profile.linkedin_email, else profile.email).
+    10 Dec: the 9 Dec switch of profile.email to 0031 blocked every Easy Apply form, because 0031 is not on his
+    LinkedIn account (the dropdown offers kumar2783 and verma2784 only)."""
+    try:
+        from . import config as _cfgmod
+        cfg = cfg or _cfgmod.load()
+        return str((cfg.get("profile") or {}).get("linkedin_email") or "").strip() or profile_email(cfg)
+    except Exception:
+        return profile_email(cfg)
+
+
 def use_profile_email(text, cfg=None):
     """The prompts were written with akshay.verma0031@gmail.com; swap in the email set in Settings."""
     email = profile_email(cfg)
@@ -501,8 +514,11 @@ def compose_system_prompt(lane, prompt_path, run_id=None, lookback="24h", region
     text = apply_lookback("\n\n---\n\n".join(parts), lookback)
     if other:
         text = profiles.personalize(text, prof_cfg)
+        pr = (prof_cfg or {}).get("profile") or {}
+        text = text.replace("{{LINKEDIN_EMAIL}}", pr.get("linkedin_email") or pr.get("email") or "his email")
     else:
         text = use_profile_email(text)
+        text = text.replace("{{LINKEDIN_EMAIL}}", linkedin_email())
     if lane == "easy_apply" and li_fast:
         win = li_fast_window((prof_cfg or {}).get("_li_fast_window") if isinstance(prof_cfg, dict) else None)
         text = text.replace("f_TPR=r86400", "f_TPR=" + win).replace("f_TPR=r604800", "f_TPR=" + win)

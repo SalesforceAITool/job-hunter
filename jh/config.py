@@ -112,6 +112,7 @@ DEFAULTS = {
     "profile": {
         "name": "Akshay Kumar Verma",
         "email": "akshay.verma0031@gmail.com",
+        "linkedin_email": "",          # LinkedIn Easy Apply dropdown address; blank = profile.email
         "phone": "+91 75664 42162",
         "linkedin": "linkedin.com/in/akshay-kumar-18565910a",
         "location": "India (remote, US hours)",
@@ -181,7 +182,7 @@ def load(path=None) -> dict:
     return _deep_merge(DEFAULTS, raw if isinstance(raw, dict) else {})
 
 
-MIGRATIONS = ["2026-11-27", "2026-12-09"]
+MIGRATIONS = ["2026-11-27", "2026-12-09", "2026-12-10"]
 OLD_ADDRESS = "akshay.verma2784@gmail.com"
 NEW_ADDRESS = "akshay.verma0031@gmail.com"
 
@@ -200,6 +201,10 @@ def _migrate(raw: dict) -> bool:
     if "2026-12-09" not in done:
         _m_email_0031(raw)
         done = done + ["2026-12-09"]
+        changed = True
+    if "2026-12-10" not in done:
+        _m_linkedin_email(raw)
+        done = done + ["2026-12-10"]
         changed = True
     if SENDER_STEP not in done:
         moved, finished = _m_sender_0031(raw)
@@ -240,6 +245,16 @@ def _m_email_0031(raw):
     em = raw.get("email") if isinstance(raw.get("email"), dict) else {}
     if dr is not None and (norm(dr.get("to")) == old or (not dr.get("to") and norm(em.get("address")) == old)):
         dr["to"] = new                                 # he reads 0031, whichever account still sends
+
+
+def _m_linkedin_email(raw):
+    """2026-12-10: the 9 Dec move of profile.email to 0031 left every LinkedIn Easy Apply form not-ready, because
+    0031 is not on his LinkedIn account (its email dropdown offers kumar2783 and verma2784). LinkedIn forms keep
+    2784 (the application email until 9 Dec, still his own inbox and read by Job Hunter) until he adds 0031 there
+    and changes Settings -> profile.linkedin_email. Portal forms, the resume and the report keep 0031."""
+    prof = raw.get("profile") if isinstance(raw.get("profile"), dict) else None
+    if prof is not None and _norm_addr(prof.get("email")) == NEW_ADDRESS and not str(prof.get("linkedin_email") or "").strip():
+        prof["linkedin_email"] = OLD_ADDRESS
 
 
 def _m_sender_0031(raw):

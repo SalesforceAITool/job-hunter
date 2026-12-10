@@ -850,7 +850,7 @@ class Watcher:
            dropped from this cycle (no AI run). The list unreadable -> the AI searches LinkedIn itself, as before."""
         from . import engine
         try:
-            redo = email_blocked(conn, engine.profile_email())
+            redo = email_blocked(conn, engine.linkedin_email())
         except Exception as e:
             log.warning("li_fast: email-blocked check failed: %s", e)
             redo = []

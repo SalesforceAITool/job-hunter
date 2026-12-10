@@ -73,7 +73,7 @@ class EmailMigration(TempData, unittest.TestCase):
 
     def test_old_config_gets_both_migrations(self):
         cfg, saved = self._load({"email": {"address": OLD}})
-        self.assertEqual(saved["migrations"], ["2026-11-27", "2026-12-09"])
+        self.assertEqual(saved["migrations"], ["2026-11-27", "2026-12-09", "2026-12-10"])
         self.assertEqual(cfg["agencies"]["focus"], "outside")
         self.assertEqual(cfg["email"]["address"], OLD)          # no 0031 password yet: 2784 keeps sending
 
