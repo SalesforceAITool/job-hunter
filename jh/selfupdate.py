@@ -114,6 +114,8 @@ def git_pull_tick(state, now=None, **kw):
         return None
     state["git_pull_at"] = now
     changed, note = git_pull(**kw)
+    state["git_pull_last"] = "%s %s: %s" % (time.strftime("%d %b %H:%M", time.localtime(now)),
+                                            "updated" if changed else "no update", note)
     if not changed and note and note != "not a git checkout" and len(note) != 8:
         log.warning("git pull: %s", note)
     return note if changed else None

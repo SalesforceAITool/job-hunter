@@ -161,6 +161,11 @@ def collect(conn, start, end) -> dict:
         out["reply_status"] = {}
     out["problems"] = problems(conn, a, b)
     try:
+        r = conn.execute("SELECT v FROM app_meta WHERE k='git_pull_last'").fetchone()
+        out["git_pull"] = r[0] if r else ""
+    except Exception:
+        out["git_pull"] = ""
+    try:
         from . import doctor
         d = doctor.last(conn)
         out["doctor"] = d if d and a[:10] <= str(d.get("date") or "") <= b[:10] else {}
@@ -186,7 +191,7 @@ def problems(conn, a, b, limit=15) -> list:
     groups = {}
     for lane, level, msg, ts in conn.execute(
             "SELECT lane, level, message, ts FROM events WHERE ts>=? AND ts<? AND (level='error' OR level='warn'"
-            " OR type='warning') ORDER BY ts", (a, b)):
+            " OR (type='warning' AND COALESCE(level,'') NOT IN ('info','success'))) ORDER BY ts", (a, b)):
         text = re.sub(r"\s+", " ", str(msg or "")).strip()
         if not text:
             continue
@@ -218,7 +223,7 @@ def health(s, cfg=None) -> dict:
             "replies": len(s.get("replies") or []), "not_sent": len(s.get("not_sent") or []),
             "waiting": len(s.get("waiting") or []), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
             "off_min": gaps_min, "accounts": accounts, "reply_status": s.get("reply_status") or {},
-            "totals": s.get("totals") or {},
+            "totals": s.get("totals") or {}, "git_pull": s.get("git_pull") or "",
             "self_check": {k: (s.get("doctor") or {}).get(k) for k in ("date", "ok", "restored", "build_after", "cost_usd")},
             "problems": [{"lane": p["lane"], "level": p["level"], "count": p["count"], "message": p["message"][:200]}
                          for p in (s.get("problems") or [])]}

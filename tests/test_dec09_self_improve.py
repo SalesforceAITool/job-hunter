@@ -151,6 +151,7 @@ class ReportProblems(TempData, unittest.TestCase):
                             "Akshay's Chrome on this laptop is not connected (run %d)" % i, "error")
             events.emit(conn, None, "report", "warning", "Daily report not sent: no app password", "warn")
             events.emit(conn, None, "watch", "step", "all fine", "info")
+            events.emit(conn, None, "agencies", "warning", "agencies skipped: runs by itself in UK/US hours", "info")
             end = db.now()
             from datetime import timedelta
             s = report.collect(conn, end - timedelta(hours=1), end + timedelta(minutes=1))

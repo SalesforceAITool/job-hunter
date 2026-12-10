@@ -487,6 +487,13 @@ class Watcher:
         if self.state.get("no_jobboard") or runner.is_running() or doctor.active():
             return None
         pulled = selfupdate.git_pull_tick(self.state)       # 9 Dec: fixes pushed to GitHub reach the laptop by themselves
+        if self.state.get("git_pull_last"):                  # 10 Dec: the report shows whether pulling works
+            conn = db.connect(self.db_path)
+            try:
+                conn.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES ('git_pull_last', ?)",
+                             (self.state["git_pull_last"][:300],))
+            finally:
+                conn.close()
         if pulled:
             conn = db.connect(self.db_path)
             try:

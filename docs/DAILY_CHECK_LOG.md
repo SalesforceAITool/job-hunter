@@ -2,6 +2,17 @@
 
 Newest first. Written by the daily check (docs/DAILY_CHECK.md).
 
+## 2026-12-10 (cloud review of the 9 Dec report, build 2026-12-10.1)
+- Numbers (9 Dec 09:47-23:00): applied 0, first emails 0, follow-ups 4, replies 0, not sent 23 ("still being sent"),
+  outbox 61 waiting, AI $0 over 22 runs, laptop off 5 h 13 min. All time: 62 Easy Apply, 205 emails, 103 replies
+  (12 interview, 11 info request, 2 call request).
+- Problems: Claude login on the Dell still expired at 23:00 (34+ lane failures) — the one blocker for applying.
+  Only 2784 sends (cap 8/day) while 61 emails wait: 0031 app password still missing. Report showed build .2 with
+  git_checkout true although .3 was on main, so the hourly pull did not work (reason unknown).
+- Fixed: info-level "agencies skipped" no longer listed as a problem; JH-HEALTH.git_pull shows the last pull result.
+- Akshay must: `claude auth login` on the Dell; 0031 app password in Settings.
+- Verify tomorrow: ai_usd > 0 and applied > 0; build >= 2026-12-10.1 on the Dell; git_pull says "updated" or why not.
+
 ## 2026-12-09 (self-check moves to the laptop, build 2026-12-09.3)
 - Done: jh/doctor.py — every day at 7 AM IST (and Settings → Daily report → "Run self-check now") Job Hunter starts
   Claude Code on the Dell with engine/prompts/doctor.md and a context file from the database; code + database are
