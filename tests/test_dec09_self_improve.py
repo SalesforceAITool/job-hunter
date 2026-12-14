@@ -142,6 +142,62 @@ class GitPull(unittest.TestCase):
         self.assertIn("fast-forward", note)
 
 
+    def test_unborn_branch_adopts_fetched_commit_without_touching_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, ".git"))
+            seen = []
+
+            def run(argv, **kw):
+                seen.append(argv[1:])
+                if argv[1] == "pull":
+                    return subprocess.CompletedProcess(argv, 1, "", "error: The following untracked working tree"
+                                                       " files would be overwritten by merge:\n\tweb/app.js\nAborting")
+                if argv[1:] == ["rev-parse", "--verify", "-q", "HEAD"]:
+                    return subprocess.CompletedProcess(argv, 1, "", "")
+                if argv[1] == "diff":
+                    return subprocess.CompletedProcess(argv, 0, "web/app.js\n", "")
+                if argv[1:3] == ["rev-parse", "--short=8"]:
+                    return subprocess.CompletedProcess(argv, 0, "e3d43fa1\n", "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            changed, note = selfupdate.git_pull(root=d, run=run)
+        self.assertFalse(changed)
+        self.assertIn("adopted e3d43fa1", note)
+        self.assertIn("1 file differ", note)
+        self.assertIn(["reset", "-q", "--mixed", "FETCH_HEAD"], seen)
+        self.assertFalse(any(a[:1] in (["checkout"], ["clean"]) or "--hard" in a for a in seen))
+
+    def test_unborn_branch_real_git(self):
+        import shutil
+        import tempfile
+        if not shutil.which("git"):
+            self.skipTest("no git")
+        with tempfile.TemporaryDirectory() as d:
+            up, lap = os.path.join(d, "up"), os.path.join(d, "lap")
+            g = lambda cwd, *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd,
+                                               capture_output=True, text=True, check=True)
+            os.mkdir(up)
+            g(up, "init", "-q", "-b", "main")
+            open(os.path.join(up, "a.txt"), "w").write("new\n")
+            g(up, "add", ".")
+            g(up, "commit", "-q", "-m", "c1")
+            os.mkdir(lap)
+            g(lap, "init", "-q", "-b", "main")
+            g(lap, "remote", "add", "origin", up)
+            open(os.path.join(lap, "a.txt"), "w").write("deployed\n")
+            changed, note = selfupdate.git_pull(root=lap)
+            self.assertFalse(changed)
+            self.assertIn("adopted", note)
+            self.assertEqual(open(os.path.join(lap, "a.txt")).read(), "deployed\n")   # never overwritten
+            open(os.path.join(up, "b.txt"), "w").write("b\n")
+            g(up, "add", ".")
+            g(up, "commit", "-q", "-m", "c2")
+            changed, note = selfupdate.git_pull(root=lap)
+            self.assertTrue(changed)
+            self.assertTrue(os.path.exists(os.path.join(lap, "b.txt")))
+            self.assertEqual(open(os.path.join(lap, "a.txt")).read(), "deployed\n")
+
+
 class ReportProblems(TempData, unittest.TestCase):
     def test_problems_grouped_and_health_line(self):
         conn = db.connect()

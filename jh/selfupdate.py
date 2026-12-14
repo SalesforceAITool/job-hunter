@@ -114,6 +114,23 @@ def _restore_deployed(run, kw, root):
     return restored, kept
 
 
+def _adopt_fetched(run, kw):
+    """14 Dec: the laptop folder was `git init`-ed over deployed files and never got a first commit (unborn main, no
+    index), so every hourly pull aborted on 'untracked working tree files would be overwritten' and the restore step
+    could not even diff against HEAD. Point main at the fetched commit with a mixed reset: the branch and index move,
+    no working file is touched or deleted. Files whose content differs from GitHub then show as local changes and the
+    next pull keeps them (never discards). -> (False, note): no restart, the running code is what is on disk."""
+    if run(["git", "rev-parse", "--verify", "-q", "FETCH_HEAD"], **kw).returncode != 0:
+        return False, "unborn branch and nothing fetched"
+    r = run(["git", "reset", "-q", "--mixed", "FETCH_HEAD"], **kw)
+    if r.returncode != 0:
+        return False, ("adopting the fetched commit failed: %s" % (r.stderr or r.stdout or "")).strip()[-300:]
+    head = (run(["git", "rev-parse", "--short=8", "HEAD"], **kw).stdout or "").strip()
+    diff = [f for f in (run(["git", "diff", "--name-only"], **kw).stdout or "").splitlines() if f.strip()]
+    return False, "adopted %s as the first commit; %d file%s differ from GitHub" % (
+        head, len(diff), "" if len(diff) == 1 else "s")
+
+
 def git_pull(root=None, timeout=120, run=None):
     """(changed, note): `git pull --ff-only origin <branch>` in the app folder. Never merges, never discards local
     edits. 10 Dec: the laptop's main had no upstream, so a plain `git pull` failed every hour; files a deploy copied
@@ -130,6 +147,8 @@ def git_pull(root=None, timeout=120, run=None):
         pull = ["git", "pull", "--ff-only", "--quiet", "origin", br]
         r = run(pull, **kw)
         if r.returncode != 0 and "would be overwritten" in ((r.stderr or "") + (r.stdout or "")):
+            if run(["git", "rev-parse", "--verify", "-q", "HEAD"], **kw).returncode != 0:
+                return _adopt_fetched(run, kw)
             restored, kept = _restore_deployed(run, kw, root)
             if restored and not kept:
                 r = run(pull, **kw)
