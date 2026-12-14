@@ -220,6 +220,14 @@ class Doctor(TempData, unittest.TestCase):
         self.assertEqual(self.d.last(self.conn)["summary"], "Sab theek. Nothing to fix.")
         self.assertFalse(self.d.due(self.conn, now_dt=self._now(10)))
 
+    def test_context_lists_replies(self):
+        # 10-14 Dec: with a reply in the DB, context() crashed on sqlite3.Row.get and no self-check ran
+        self.conn.execute("INSERT INTO replies (from_addr, subject, snippet, received_at, kind, category)"
+                          " VALUES ('r@x.com', 'Re: role', 'hi', ?, 'reply', 'info_request')", (db.now_iso(),))
+        self.conn.commit()
+        ctx = self.d.context(self.conn, config.load(), self._now(7))
+        self.assertIn("r@x.com", ctx)
+
     def test_broken_code_is_put_back(self):
         fn, _ = self._fake("changed things")
         with mock.patch.object(selfupdate, "imports_ok", return_value=(False, "SyntaxError")), \
