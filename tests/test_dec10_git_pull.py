@@ -17,7 +17,9 @@ class Fake:
     def __call__(self, argv, **kw):
         self.calls.append(argv)
         cmd, out, rc, err = argv[1], "", 0, ""
-        if cmd == "rev-parse":
+        if cmd == "rev-parse" and "--verify" in argv:
+            out = "a" * 40          # 14 Dec: HEAD exists (not an unborn branch)
+        elif cmd == "rev-parse":
             out = next(self.heads)
         elif cmd == "symbolic-ref":
             out = "main\n"
