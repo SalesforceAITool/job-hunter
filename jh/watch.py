@@ -265,6 +265,40 @@ def agency_emails_today(conn) -> int:
                         (day,)).fetchone()[0]
 
 
+POSTS_BACKOFF_MAX = 4                      # at most 4x posts_interval_min (2 h at the default 30)
+
+
+def posts_empty_streak(conn, look=8) -> int:
+    """How many of the latest posts runs in a row ended with no contact (15 Dec 2026).
+
+    13 posts runs in a row (14 Dec 21:11 to 15 Dec 10:44) found nobody, about $6.5, with a flat 30-min interval."""
+    streak = 0
+    try:
+        rows = conn.execute("SELECT stats_json FROM runs WHERE stats_json LIKE '%\"posts\"%' AND status!='running'"
+                            " ORDER BY id DESC LIMIT 40").fetchall()
+    except Exception:
+        return 0
+    for (raw,) in rows:
+        try:
+            ln = (json.loads(raw or "{}").get("lanes") or {}).get("posts") or {}
+        except ValueError:
+            continue
+        if ln.get("status") in (None, "skipped"):
+            continue
+        if int((ln.get("counts") or {}).get("contacts") or 0) > 0:
+            break
+        streak += 1
+        if streak >= look:
+            break
+    return streak
+
+
+def posts_interval_s(conn, base_min) -> float:
+    """posts_interval_min, doubled after the 3rd empty posts run in a row (30, 60, 120 min); a contact resets it."""
+    streak = posts_empty_streak(conn)
+    return 60 * float(base_min or 30) * min(POSTS_BACKOFF_MAX, 2 ** max(0, streak - 2))
+
+
 def over_budget(conn, lane=None) -> bool:
     from . import runner as _r
     return _r.over_budget(conn, None, lane)
@@ -610,7 +644,7 @@ class Watcher:
             with self.lock:
                 posts_due = w.get("posts") and now >= self.state["next_posts"]
                 if posts_due:
-                    self.state["next_posts"] = now + 60 * int(w.get("posts_interval_min") or 30)
+                    self.state["next_posts"] = now + posts_interval_s(conn, w.get("posts_interval_min") or 30)
             if posts_due and not over_budget(conn, "posts"):
                 return self._start(conn, "posts", lanes=["posts"], quick=True)
             if ap.get("on") and now >= self.state["next_li"]:
@@ -826,7 +860,7 @@ class Watcher:
             if not lanes:
                 return None
         if "posts" in lanes:
-            self.state["next_posts"] = now + 60 * int(self.cfg().get("posts_interval_min") or 30)
+            self.state["next_posts"] = now + posts_interval_s(conn, self.cfg().get("posts_interval_min") or 30)
         if not self.state.get("no_jobboard") and not config.load().get("focus_linkedin"):
             try:
                 from . import jobboard
