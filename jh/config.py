@@ -107,6 +107,9 @@ DEFAULTS = {
     # Akshay, 9 Dec: Job Hunter runs ONLY on the Dell laptop. Empty = this laptop's name is filled in on the first
     # start (jh/hostlock.py); on any other computer (the same data folder copied or synced) nothing runs by itself.
     "run_host": "",
+    # 15 Dec: one ready-made resume PDF for every application and email (empty = a tailored resume per job).
+    # Filled by itself from Downloads\\Akshay_Verma_Resume_FSL_v2.pdf (jh/resume.adopt_fixed).
+    "resume_pdf": "",
     # 9 Dec: once a day at `hour` IST Claude checks what went wrong and fixes the code on this laptop (jh/doctor.py)
     "doctor": {"on": True, "hour": 7, "model": "", "max_turns": 120},
     "profile": {

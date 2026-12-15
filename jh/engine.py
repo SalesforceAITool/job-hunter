@@ -498,6 +498,17 @@ def compose_system_prompt(lane, prompt_path, run_id=None, lookback="24h", region
     if other:
         from . import profiles
         parts.append(profiles.prompt_block(prof_cfg))
+    else:
+        try:
+            from . import resume as _resume
+            if _resume.fixed_pdf(prof_cfg if isinstance(prof_cfg, dict) and prof_cfg else None):
+                parts.append("# Resume (15 Dec)\nAkshay's resume is now one ready-made PDF (Akshay_Verma_Resume_FSL_v2):"
+                             " build_resume and send_application attach/upload exactly that file, so the headline,"
+                             " summary and skills you pass are not printed. Still call them the same way. In emails"
+                             " and form answers, never say the resume was tailored for the role, and claim no skill,"
+                             " project or number that his standard answers and facts above do not support.")
+        except Exception:
+            pass
     text = apply_lookback("\n\n---\n\n".join(parts), lookback)
     if other:
         text = profiles.personalize(text, prof_cfg)

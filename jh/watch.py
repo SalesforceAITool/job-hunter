@@ -403,6 +403,11 @@ class Watcher:
             hostlock.claim()
         except Exception as e:
             log.warning("host lock: %s", e)
+        try:                                      # 15 Dec: Akshay's new resume (FSL v2) for every application
+            from . import resume
+            resume.adopt_fixed()
+        except Exception as e:
+            log.warning("resume: %s", e)
         self.thread = threading.Thread(target=self._loop, name="jh-watch", daemon=True)
         self.thread.start()
 
@@ -415,6 +420,11 @@ class Watcher:
             n += 1
             if not self.host_ok():
                 continue
+            if n % 240 == 0:
+                try:
+                    self.resume_tick()
+                except Exception as e:
+                    log.warning("resume check failed: %s", e)
             if n % 4 == 0:
                 try:
                     self.doctor_tick()
@@ -454,6 +464,11 @@ class Watcher:
             finally:
                 conn.close()
         return False
+
+    def resume_tick(self):
+        """15 Dec: pick up the new resume from Downloads (also a newer copy saved later) without a restart."""
+        from . import resume
+        return resume.adopt_fixed()
 
     def doctor_tick(self):
         """9 Dec (jh/doctor.py): once a day, when no run is going, Claude checks and fixes Job Hunter on this laptop."""

@@ -100,10 +100,51 @@ def clean_config(resume: dict) -> dict:
     return cfg
 
 
+FIXED_NAME = "Akshay_Verma_Resume_FSL_v2.pdf"      # Akshay, 15 Dec: "use this resume going forward"
+
+
+def fixed_pdf(cfg=None) -> str:
+    """config resume_pdf: one ready-made resume used for every application and email instead of a tailored one."""
+    from . import config
+    p = str((cfg if cfg is not None else config.load()).get("resume_pdf") or "").strip()
+    return p if p and os.path.isfile(p) and os.path.getsize(p) > 1000 else ""
+
+
+def adopt_fixed(downloads=None) -> str:
+    """15 Dec: Akshay saved his new resume in Downloads. Copy it into the data folder (Downloads gets cleaned) and set
+    resume_pdf once. A newer file with the same name in Downloads replaces the copy. -> the resume_pdf in use."""
+    import shutil
+    from . import config
+    src = Path(downloads or (Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads")) / FIXED_NAME
+    cfg = config.load()
+    cur = str(cfg.get("resume_pdf") or "")
+    if not src.is_file() or src.stat().st_size < 1000:
+        return cur
+    dest = config.sub_dir("resumes") / FIXED_NAME
+    if cur and Path(cur).resolve() != dest.resolve():
+        return cur                                   # he chose another file himself: keep it
+    if not dest.is_file() or src.stat().st_mtime > dest.stat().st_mtime + 1:
+        shutil.copy2(str(src), str(dest))
+    if cur != str(dest):
+        raw = config.load()
+        raw["resume_pdf"] = str(dest)
+        config.save(raw)
+    return str(dest)
+
+
 def build_pdf(resume: dict, out_path, timeout=120) -> str:
-    """Write the PDF to out_path and return its path (str). Raises ResumeError."""
+    """Write the PDF to out_path and return its path (str). Raises ResumeError.
+    With config resume_pdf set (15 Dec), that ready-made resume is copied unchanged instead of building one."""
     out = Path(out_path).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
+    fixed = fixed_pdf()
+    if fixed:
+        import shutil
+        try:
+            shutil.copyfile(fixed, str(out))
+        except OSError as e:
+            raise ResumeError("cannot copy the resume %s: %s" % (fixed, e))
+        return str(out)
     cfg = clean_config(resume or {})
     cfg["out"] = str(out)
     cfg_path = out.with_suffix(".json")
