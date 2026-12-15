@@ -206,6 +206,11 @@ def _migrate(conn):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
                 except sqlite3.OperationalError:
                     pass  # another process added it concurrently
+    try:
+        from . import replies             # once: stored replies re-read with today's classifier (15 Dec)
+        replies.reclassify_stored(conn)
+    except Exception:
+        pass
 
 
 def db_file(conn) -> Path:

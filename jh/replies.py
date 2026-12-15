@@ -55,7 +55,9 @@ _ACK = re.compile(r"thank(?:s| you) for (?:applying|your application|your intere
 
 # Where the quoted history starts. 14 Dec: Outlook's "____ From: Akshay ... Sent:" block was scanned, so the words of
 # our own nudge ("short call") turned Xoriant's location rejection into call_request and saved a call-offer draft.
-_QUOTE = re.compile(r"^\s*(?:>|On .{0,200}wrote:|From:\s|-{2,}\s*Original Message|_{8,}|Sent from my |Get Outlook for )",
+_QUOTE = re.compile(r"^\s*(?:>|On .{0,200}wrote:|From:\s|-{2,}\s*Original Message|_{8,}|Sent from my |Get Outlook for )"
+                    # 15 Dec: Gmail snippets are one line, so the Outlook block also counts mid-line
+                    r"|_{8,}\s*From:\s|\bGet Outlook for (?:Android|iOS)",
                     re.I | re.M)
 
 
@@ -161,3 +163,30 @@ def match_company(msg, companies):
         if best is None and all(re.search(r"\b%s\b" % re.escape(t), head_l) for t in toks[:2]):
             best = jid
     return best
+
+
+RECLASS_KEY = "replies_reclass_v1"
+
+
+def reclassify_stored(conn) -> list:
+    """Once: stored replies that today's classifier calls a rejection become 'rejection' (15 Dec 2026).
+
+    Before 6bb6c66 our own quoted nudge ("short call") made Xoriant's "should be based within USA" a call_request, and
+    the daily self-check then told Akshay to call back. Only rows that now read as a rejection change (snippets are
+    short, so other categories are left alone). A saved reply draft for such a row is no longer counted (draft=0);
+    the returned list names those, so the draft can be deleted from Gmail Drafts by hand."""
+    try:
+        if conn.execute("SELECT 1 FROM app_meta WHERE k=?", (RECLASS_KEY,)).fetchone():
+            return []
+        rows = conn.execute("SELECT id, from_addr, subject, snippet, category, draft FROM replies"
+                            " WHERE COALESCE(kind,'reply') IN ('reply','inbound')"
+                            " AND COALESCE(category,'') != 'rejection'").fetchall()
+    except Exception:                      # older DB without these columns
+        return []
+    changed = []
+    for r in rows:
+        if classify(r["subject"], r["snippet"]) == "rejection":
+            conn.execute("UPDATE replies SET category='rejection', draft=0 WHERE id=?", (r["id"],))
+            changed.append({"id": r["id"], "from": r["from_addr"], "was": r["category"], "had_draft": bool(r["draft"])})
+    conn.execute("INSERT OR REPLACE INTO app_meta(k, v) VALUES(?, ?)", (RECLASS_KEY, str(len(changed))))
+    return changed
