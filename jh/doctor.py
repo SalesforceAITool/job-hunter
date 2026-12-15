@@ -135,8 +135,9 @@ def context(conn, cfg, now_dt=None) -> str:
         week.append({"day": a.date().isoformat(), "applied": s["applied"], "emails": len(s["emails"]),
                      "replies": len(s["replies"]), "not_sent": len(s["not_sent"]), "ai_usd": s["ai_usd"],
                      "problems": sum(p["count"] for p in s["problems"])})
-    replies = [{"from": r.get("from_addr"), "subject": (r.get("subject") or "")[:120], "type": r.get("category"),
-                "company": r.get("company")} for r in conn.execute(
+    # 10 Dec: sqlite3.Row has no .get(); the self-check crashed here every day until 14 Dec
+    replies = [{"from": r["from_addr"], "subject": (r["subject"] or "")[:120], "type": r["category"],
+                "company": r["company"]} for r in conn.execute(
         "SELECT r.from_addr, r.subject, r.category, j.company FROM replies r LEFT JOIN jobs j ON j.id=r.job_id"
         " ORDER BY r.received_at DESC LIMIT 25").fetchall()] if _has_col(conn, "replies", "category") else []
     try:

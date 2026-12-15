@@ -23,6 +23,30 @@ class ClassifyTests(unittest.TestCase):
         got = [(s[:30], replies.classify(s, t)) for s, t, _ in self.CASES]
         self.assertEqual(got, [(s[:30], want) for s, _, want in self.CASES])
 
+    XORIANT = ("Hi Akshay,\n\nCandidate should be based within USA which is mandatory. If anything suitable to your work"
+               " arrangements comes up, I'll reach out.\n\nGet Outlook for Android<https://aka.ms/AAb9ysg>\n"
+               "________________________________\nFrom: Akshay Verma <akshay.verma2784@gmail.com>\n"
+               "Sent: Monday, 14 December 2026\n\nHappy to jump on a short call this week if useful.")
+
+    def test_quoted_history_is_not_classified(self):
+        # 14 Dec: our own "short call" in the quoted nudge made a location rejection look like a call request
+        self.assertEqual(replies.classify("Re: CPQ + SAP integration", self.XORIANT), "rejection")
+        q = "Thanks.\n\nOn Mon, 14 Dec 2026, Akshay wrote:\n> Happy to jump on a short call this week."
+        self.assertEqual(replies.classify("Re: role", q), "other")
+        q2 = "Can we have a quick call tomorrow?\n\nFrom: Akshay Verma\nSent: Monday\nThanks, Akshay"
+        self.assertEqual(replies.classify("Re: role", q2), "call_request")
+        teams = ("_" * 80 + " Microsoft Teams meeting Join: https://teams.microsoft.com/meet/27730?p=x Meeting ID: 277")
+        self.assertEqual(replies.classify("SF Developer - TA Round", teams), "interview")
+        # a body that is only a quote keeps its text
+        self.assertEqual(replies.own_text("> only quoted"), "> only quoted")
+
+    def test_location_rejections_and_resume_requests(self):
+        for t in ("This role is for US citizens only.", "The consultant must be located in the United States.",
+                  "Candidates need to be based in UK for this contract."):
+            self.assertEqual(replies.classify("Re: role", t), "rejection", t)
+        for t in ("Hi, help me with update cv", "Please share a copy of your resume in Word format"):
+            self.assertEqual(replies.classify("Re: role", t), "info_request", t)
+
     def test_draft_has_facts_and_slots_and_no_us_rate_for_india(self):
         us = replies.draft_text("info_request", "Maria Lopez", "Acme", "Salesforce Developer")
         self.assertTrue(us.startswith("Hi Maria,"))

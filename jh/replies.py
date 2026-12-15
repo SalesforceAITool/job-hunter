@@ -24,9 +24,14 @@ _REJECT = re.compile(r"unfortunately|not (?:be )?moving forward|decided to (?:mo
                      r"position has been (?:filled|closed)|regret to inform|not (?:a )?(?:right )?fit|will not be progressing|"
                      r"not selected|no longer (?:open|considering)|(?:a )?(?:better|stronger|closer) (?:fit|match)|"
                      r"applications? from other (?:candidates|applicants)|decided not to (?:proceed|move forward)|"
-                     r"(?:pursue|proceed with|go with) other (?:candidates|applicants)", re.I)
+                     r"(?:pursue|proceed with|go with) other (?:candidates|applicants)|"
+                     # 14 Dec: Xoriant "Candidate should be based within USA which is mandatory" was not a rejection
+                     r"(?:should|must|needs? to|has to|have to) be (?:based|located|residing|living) (?:in|within|out of) "
+                     r"(?:the )?(?:usa?|u\.s\.a?\.?|united states|uk|united kingdom|europe|eu|canada|australia)\b|"
+                     r"\b(?:usa?|us|uk) (?:citizens?|residents?|based candidates?|immigrants?) only\b|"
+                     r"\bonly (?:for |open to )?(?:usa?|us|uk)[- ](?:citizens?|residents?|based)", re.I)
 _INTERVIEW = re.compile(r"\binterview(?:s|ing)?\b(?!\s+(?:prep|tips))|invite you to (?:a|an|the)\s+(?:call|meeting|discussion)|"
-                        r"calendly\.com|teams\.microsoft\.com/l/meetup|zoom\.us/j/|meet\.google\.com|"
+                        r"calendly\.com|teams\.microsoft\.com/(?:l/meetup|meet/)|microsoft teams meeting|zoom\.us/j/|meet\.google\.com|"
                         r"(?:schedule|book|pick) (?:a |your )?(?:time|slot)|time slots?|next round|technical round|"
                         r"hiring manager would like to (?:meet|speak)", re.I)
 _ASSESS = re.compile(r"\bassessment\b|coding (?:test|challenge|exercise)|hackerrank|codility|testgorilla|take[- ]home|"
@@ -35,7 +40,8 @@ _ASSESS = re.compile(r"\bassessment\b|coding (?:test|challenge|exercise)|hackerr
 _CALL = re.compile(r"\b(?:quick|short|brief|phone|a) call\b|speak (?:with|to) you|talk (?:to|with) you|connect (?:with you|on a call)|"
                    r"(?:your|best) (?:phone|contact) number|tried (?:calling|to call|reaching)|call you|"
                    r"when (?:are you|would you be) (?:available|free)|your availability|good time to (?:talk|call)", re.I)
-_INFO = re.compile(r"(?:share|send|attach) (?:me |us )?(?:your )?(?:updated |latest )?(?:resume|cv)|current (?:ctc|location|salary)|"
+_INFO = re.compile(r"(?:share|send|attach) (?:me |us )?(?:a copy of )?(?:your )?(?:updated |latest )?(?:resume|cv)|"
+                   r"update(?:d)? (?:resume|cv)|current (?:ctc|location|salary)|"
                    r"expected (?:ctc|rate|salary|compensation)|notice period|visa|work (?:authori[sz]ation|permit)|"
                    r"(?:hourly|bill|pay) rate|\bw-?2\b|\bc2c\b|\b1099\b|relocat|(?:share|send|provide) (?:the )?(?:below |following )?details|"
                    r"(?:are|r) you (?:open|available|comfortable|willing)|please confirm|let me know (?:if|your)", re.I)
@@ -47,8 +53,24 @@ _ACK = re.compile(r"thank(?:s| you) for (?:applying|your application|your intere
                   re.I)
 
 
+# Where the quoted history starts. 14 Dec: Outlook's "____ From: Akshay ... Sent:" block was scanned, so the words of
+# our own nudge ("short call") turned Xoriant's location rejection into call_request and saved a call-offer draft.
+_QUOTE = re.compile(r"^\s*(?:>|On .{0,200}wrote:|From:\s|-{2,}\s*Original Message|_{8,}|Sent from my |Get Outlook for )"
+                    # 15 Dec: Gmail snippets are one line, so the Outlook block also counts mid-line
+                    r"|_{8,}\s*From:\s|\bGet Outlook for (?:Android|iOS)",
+                    re.I | re.M)
+
+
+def own_text(text) -> str:
+    """The sender's own words: everything before the first quoted-history marker (the whole text if that is empty)."""
+    t = text or ""
+    m = _QUOTE.search(t)
+    head = t[:m.start()] if m else t
+    return head if head.strip() else t
+
+
 def classify(subject, text) -> str:
-    blob = "%s\n%s" % (subject or "", (text or "")[:3000])
+    blob = "%s\n%s" % (subject or "", own_text(text)[:3000])
     if _REJECT.search(blob):
         return "rejection"
     if _INTERVIEW.search(blob):
@@ -141,3 +163,30 @@ def match_company(msg, companies):
         if best is None and all(re.search(r"\b%s\b" % re.escape(t), head_l) for t in toks[:2]):
             best = jid
     return best
+
+
+RECLASS_KEY = "replies_reclass_v1"
+
+
+def reclassify_stored(conn) -> list:
+    """Once: stored replies that today's classifier calls a rejection become 'rejection' (15 Dec 2026).
+
+    Before 6bb6c66 our own quoted nudge ("short call") made Xoriant's "should be based within USA" a call_request, and
+    the daily self-check then told Akshay to call back. Only rows that now read as a rejection change (snippets are
+    short, so other categories are left alone). A saved reply draft for such a row is no longer counted (draft=0);
+    the returned list names those, so the draft can be deleted from Gmail Drafts by hand."""
+    try:
+        if conn.execute("SELECT 1 FROM app_meta WHERE k=?", (RECLASS_KEY,)).fetchone():
+            return []
+        rows = conn.execute("SELECT id, from_addr, subject, snippet, category, draft FROM replies"
+                            " WHERE COALESCE(kind,'reply') IN ('reply','inbound')"
+                            " AND COALESCE(category,'') != 'rejection'").fetchall()
+    except Exception:                      # older DB without these columns
+        return []
+    changed = []
+    for r in rows:
+        if classify(r["subject"], r["snippet"]) == "rejection":
+            conn.execute("UPDATE replies SET category='rejection', draft=0 WHERE id=?", (r["id"],))
+            changed.append({"id": r["id"], "from": r["from_addr"], "was": r["category"], "had_draft": bool(r["draft"])})
+    conn.execute("INSERT OR REPLACE INTO app_meta(k, v) VALUES(?, ?)", (RECLASS_KEY, str(len(changed))))
+    return changed

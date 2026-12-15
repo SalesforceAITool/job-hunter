@@ -12,10 +12,11 @@
 6. If a required blank field stops "Next", save the prefill as described in your lane and move straight on to the next job.
 
 ## Contact email (always)
-- **Email on every application is akshay.verma0031@gmail.com** (Akshay, 30 Oct). Never akshay.kumar2783@gmail.com (his LinkedIn login email) or any other address, even if LinkedIn or the form pre-fills it. In LinkedIn Easy Apply the email is a dropdown of the addresses on his LinkedIn account: select
-  akshay.verma0031@gmail.com there. If that address is not in the dropdown, do not submit: put
-  "email: add akshay.verma0031@gmail.com to your LinkedIn account (Settings > Sign in & security > Email addresses)" in
-  `questions_left` and save with `ready: false`. In portal forms type akshay.verma0031@gmail.com in every email field.
+- **Email on every application form is akshay.verma0031@gmail.com** (Akshay, 30 Oct), except the LinkedIn Easy Apply email dropdown (next point). Never akshay.kumar2783@gmail.com (his LinkedIn login email) or any other address, even if LinkedIn or the form pre-fills it. In portal forms type akshay.verma0031@gmail.com in every email field.
+- **LinkedIn Easy Apply:** the email is a dropdown of the addresses on his LinkedIn account: select
+  {{LINKEDIN_EMAIL}} there (his own inbox, the one set in Settings for LinkedIn). If that address is not in the dropdown, do not submit: put
+  "email: add {{LINKEDIN_EMAIL}} to your LinkedIn account (Settings > Sign in & security > Email addresses)" in
+  `questions_left` and save with `ready: false`.
 
 These are Akshay's own answers, given by him for every application form. Fill them in directly. Do **not** leave these questions for him and do **not** add them to `questions_left`.
 

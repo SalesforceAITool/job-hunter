@@ -88,8 +88,53 @@ def restart(exit_fn=None, py=None, root=None):
 PULL_EVERY_S = 3600
 
 
+def _restore_deployed(run, kw, root):
+    """A pull refused because files copied in by a deploy (daily review) would be overwritten: each such file whose
+    content already equals the incoming version (FETCH_HEAD) goes back to HEAD (or, if new, is removed), so the
+    fast-forward can bring the same content. A file with any other content is left alone. -> (restored, kept)."""
+    restored, kept = [], []
+    names = run(["git", "diff", "-z", "--name-only", "HEAD", "FETCH_HEAD"], **kw).stdout or ""
+    for f in names.split("\0"):
+        f = f.strip()
+        if not f or f.replace("\\", "/").startswith("data/"):
+            continue
+        path = Path(root) / f
+        if not path.is_file():
+            continue
+        want = (run(["git", "ls-tree", "FETCH_HEAD", "--", f], **kw).stdout or "").split()
+        have = (run(["git", "hash-object", "--", f], **kw).stdout or "").strip()
+        if len(want) < 3 or not have or have != want[2]:
+            kept.append(f)
+            continue
+        if (run(["git", "ls-tree", "HEAD", "--", f], **kw).stdout or "").strip():
+            run(["git", "checkout", "HEAD", "--", f], **kw)
+        else:
+            path.unlink()
+        restored.append(f)
+    return restored, kept
+
+
+def _adopt_fetched(run, kw):
+    """14 Dec: the laptop folder was `git init`-ed over deployed files and never got a first commit (unborn main, no
+    index), so every hourly pull aborted on 'untracked working tree files would be overwritten' and the restore step
+    could not even diff against HEAD. Point main at the fetched commit with a mixed reset: the branch and index move,
+    no working file is touched or deleted. Files whose content differs from GitHub then show as local changes and the
+    next pull keeps them (never discards). -> (False, note): no restart, the running code is what is on disk."""
+    if run(["git", "rev-parse", "--verify", "-q", "FETCH_HEAD"], **kw).returncode != 0:
+        return False, "unborn branch and nothing fetched"
+    r = run(["git", "reset", "-q", "--mixed", "FETCH_HEAD"], **kw)
+    if r.returncode != 0:
+        return False, ("adopting the fetched commit failed: %s" % (r.stderr or r.stdout or "")).strip()[-300:]
+    head = (run(["git", "rev-parse", "--short=8", "HEAD"], **kw).stdout or "").strip()
+    diff = [f for f in (run(["git", "diff", "--name-only"], **kw).stdout or "").splitlines() if f.strip()]
+    return False, "adopted %s as the first commit; %d file%s differ from GitHub" % (
+        head, len(diff), "" if len(diff) == 1 else "s")
+
+
 def git_pull(root=None, timeout=120, run=None):
-    """(changed, note): `git pull --ff-only` in the app folder. Never merges, never discards local edits."""
+    """(changed, note): `git pull --ff-only origin <branch>` in the app folder. Never merges, never discards local
+    edits. 10 Dec: the laptop's main had no upstream, so a plain `git pull` failed every hour; files a deploy copied
+    in that already match GitHub no longer block the pull."""
     root = Path(root or ROOT)
     if not (root / ".git").exists() or not (run or shutil.which("git")):
         return False, "not a git checkout"
@@ -98,7 +143,15 @@ def git_pull(root=None, timeout=120, run=None):
           "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
     try:
         before = run(["git", "rev-parse", "HEAD"], **kw).stdout.strip()
-        r = run(["git", "pull", "--ff-only", "--quiet"], **kw)
+        br = (run(["git", "symbolic-ref", "--short", "-q", "HEAD"], **kw).stdout or "").strip() or "main"
+        pull = ["git", "pull", "--ff-only", "--quiet", "origin", br]
+        r = run(pull, **kw)
+        if r.returncode != 0 and "would be overwritten" in ((r.stderr or "") + (r.stdout or "")):
+            if run(["git", "rev-parse", "--verify", "-q", "HEAD"], **kw).returncode != 0:
+                return _adopt_fetched(run, kw)
+            restored, kept = _restore_deployed(run, kw, root)
+            if restored and not kept:
+                r = run(pull, **kw)
         after = run(["git", "rev-parse", "HEAD"], **kw).stdout.strip()
     except Exception as e:
         return False, "%s: %s" % (type(e).__name__, e)

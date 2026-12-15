@@ -93,14 +93,17 @@ def collect(conn, start, end) -> dict:
     out["easy_apply"] = [dict(r) for r in rows if r["ats"] == "linkedin_easy_apply"]
     out["portals"] = [dict(r) for r in rows if r["ats"] != "linkedin_easy_apply"]
     mails = [dict(r) for r in conn.execute(
-        "SELECT e.id, e.kind, e.status, e.error, e.sent_at, e.subject, c.email, c.name, j.company, j.role, j.url, j.source"
+        "SELECT e.id, e.kind, e.status, e.error, e.sent_at, e.subject, COALESCE(e.queued,0) AS queued,"
+        " c.email, c.name, j.company, j.role, j.url, j.source"
         " FROM emails e LEFT JOIN contacts c ON c.id=e.contact_id LEFT JOIN jobs j ON j.id=e.job_id"
         " WHERE e.sent_at>=? AND e.sent_at<? AND e.status IN ('sent','sending','failed','bounced') ORDER BY e.sent_at",
         (a, b)).fetchall()]
     ok = [m for m in mails if m["status"] == "sent" and not (m["error"] or "").strip()]
     out["emails"] = [m for m in ok if m["kind"] == "initial"]
     out["nudges"] = [m for m in ok if m["kind"] != "initial"]
-    out["not_sent"] = [m for m in mails if m not in ok]
+    # 15 Dec: a message still queued in the outbox (status 'sending', queued=1) has not failed - it waits for a free
+    # Gmail slot and is counted in outbox_waiting. Listing it here made 19 nudges look "not sent" on 14 Dec.
+    out["not_sent"] = [m for m in mails if m not in ok and not (m["status"] == "sending" and m["queued"])]
     for m in out["not_sent"]:
         err = (m["error"] or "").lower()
         m["why"] = ("bounced (address not valid)" if m["status"] == "bounced"
@@ -221,7 +224,7 @@ def health(s, cfg=None) -> dict:
             "easy_apply": len(s.get("easy_apply") or []), "portals": len(s.get("portals") or []),
             "emails": len(s.get("emails") or []), "followups": len(s.get("nudges") or []),
             "replies": len(s.get("replies") or []), "not_sent": len(s.get("not_sent") or []),
-            "waiting": len(s.get("waiting") or []), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
+            "waiting": len(s.get("waiting") or []), "outbox": s.get("outbox_waiting", 0), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
             "off_min": gaps_min, "accounts": accounts, "reply_status": s.get("reply_status") or {},
             "totals": s.get("totals") or {}, "git_pull": s.get("git_pull") or "",
             "self_check": {k: (s.get("doctor") or {}).get(k) for k in ("date", "ok", "restored", "build_after", "cost_usd")},

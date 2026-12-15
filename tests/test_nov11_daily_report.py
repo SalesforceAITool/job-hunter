@@ -77,6 +77,17 @@ class DailyReportTests(TempData, unittest.TestCase):
         self.assertIn("Since Job Hunter started: 3 Easy Apply submitted", text)
         self.assertIn("<table", html)
 
+    def test_queued_outbox_mail_is_waiting_not_failed(self):
+        # 15 Dec: 19 nudges queued in the outbox were reported as "did not go out (was still being sent)"
+        self.add_mail("Queued", "2026-11-11T10:00:00+05:30", kind="nudge1", status="sending")
+        self.conn.execute("UPDATE emails SET queued=1 WHERE subject='Application'")
+        self.add_mail("Died", "2026-11-11T11:00:00+05:30", status="sending")      # claim left by a crash mid-send
+        s = report.collect(self.conn, ist(2026, 11, 11, 0), ist(2026, 11, 11, 23))
+        self.assertEqual([m["company"] for m in s["not_sent"]], ["Died"])
+        self.assertEqual(s["outbox_waiting"], 1)
+        self.assertEqual(report.health(s)["outbox"], 1)
+        self.assertEqual(report.health(s)["not_sent"], 1)
+
     def test_bounce_notices_are_not_replies(self):
         for frm in ("mailer-daemon@googlemail.com", "Priya <priya@acme.com>"):
             self.conn.execute("INSERT INTO replies (from_addr, subject, received_at) VALUES (?,?,?)",
