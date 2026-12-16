@@ -32,7 +32,8 @@ Goal: for remote Salesforce jobs that have LinkedIn **Easy Apply**, open the Eas
    **Resume upload (25 Nov: LinkedIn makes the file input only when "Upload resume" is pressed, so it is never in the page before; the helper catches it without opening a file picker):**
    1. `await window.__jh.resumeInput()` with `javascript_tool` (the helper must be loaded on this page). Never click "Upload resume" yourself — a real click opens a native file picker that blocks Chrome automation; the helper presses it in a way that cannot open one.
    2. `found:true` → `find` "JH resume file input" → take its `ref` → `mcp__claude-in-chrome__file_upload` with `paths: [resume_path from build_resume]` and that `ref`. `found:false` → `log_step` its `why` and go to the fallback.
-   3. Wait 3 s, `computer screenshot`: the modal should list **Akshay_Verma_Resume.pdf** dated today as the selected resume. If an older resume is still selected, click the new one's card (not the Upload button).
+   3. Wait 3 s, `computer screenshot`: the selected resume must have **the same file name as `resume_path`** (since 15 Dec `Akshay_Verma_Resume_FSL_v2.pdf`) and be the newest upload. If another file is selected, click the new one's card (not the Upload button).
+   **Always run steps 1–2 on every resume step (16 Dec), even when a resume dated today is already selected:** that is usually an earlier job's upload (run 964 kept one and Centraprise got the old file). Keeping an existing resume is only the fallback in step 4.
    4. `found:false` or the upload tool refuses the path → fallback above (keep his latest LinkedIn resume + note in `questions_left`, with the reason: `check resume: tailored PDF upload failed (<why / the tool's error>)`).
 
 6. `mcp__jobhunt__save_portal_prefill(job_id, ats="linkedin_easy_apply", apply_url="https://www.linkedin.com/jobs/view/<id>/", resume, questions_left, ready)`.
