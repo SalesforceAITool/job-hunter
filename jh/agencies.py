@@ -25,6 +25,30 @@ SEED_FILE = Path(__file__).with_name("agency_seed.json")
 SEED_VERSION = "2026-10-19"
 RETOUCH_DAYS = 90
 NO_CONTACT_RETRY_DAYS = 30
+# 16 Dec: "no email found" because SalesQL showed a login wall is an outage on our side, not a dead end: retry soon.
+OUTAGE_RETRY_DAYS = 2
+OUTAGE_MARK = "salesql down"
+REPAIR_KEY = "agency_salesql_repair_v1"
+
+
+def _retry_days(skip_reason) -> int:
+    return OUTAGE_RETRY_DAYS if OUTAGE_MARK in (skip_reason or "").lower() else NO_CONTACT_RETRY_DAYS
+
+
+def repair_salesql_outage(conn) -> int:
+    """Once (16 Dec 2026): runs 959 and 967 hit SalesQL's login wall and marked 8 agencies 'no email found', which
+    parks them for 30 days. Those pseudo-jobs get the outage reason so refresh_status retries them in 2 days."""
+    try:
+        if conn.execute("SELECT 1 FROM app_meta WHERE k=?", (REPAIR_KEY,)).fetchone():
+            return 0
+        cur = conn.execute("UPDATE jobs SET skip_reason='no email found (SalesQL down)' WHERE source='agency'"
+                           " AND status='skipped' AND skip_reason='no email found'"
+                           " AND updated_at >= '2026-12-15T17:00' AND updated_at < '2026-12-16T14:30'")
+        n = cur.rowcount
+        conn.execute("INSERT OR REPLACE INTO app_meta(k, v) VALUES(?, ?)", (REPAIR_KEY, str(n)))
+        return n
+    except Exception:
+        return 0
 STATUSES = ("new", "pitched", "replied", "no_contact", "not_fit", "paused", "manual")
 USER_STATUSES = ("new", "not_fit", "paused", "manual")      # what the tab's buttons may set
 
@@ -163,6 +187,7 @@ def discover_from_jobs(conn) -> int:
 
 def refresh_status(conn) -> None:
     today = db.today_ist()
+    repair_salesql_outage(conn)
     for a in conn.execute("SELECT a.id, a.status, a.job_id, j.status AS jst, j.skip_reason, j.updated_at AS jup FROM agencies a"
                           " LEFT JOIN jobs j ON j.id=a.job_id WHERE a.job_id IS NOT NULL").fetchall():
         sent = conn.execute("SELECT MAX(sent_at), COUNT(*) FROM emails WHERE job_id=? AND kind='initial'"
@@ -185,7 +210,7 @@ def refresh_status(conn) -> None:
                 base = date.fromisoformat((a["jup"] or "")[:10])
             except ValueError:
                 base = today
-            nxt = base + timedelta(days=NO_CONTACT_RETRY_DAYS)
+            nxt = base + timedelta(days=_retry_days(a["skip_reason"]))
         else:
             continue
         conn.execute("UPDATE agencies SET status=?, last_touch=COALESCE(?, last_touch), next_touch=COALESCE(?, next_touch),"
