@@ -103,10 +103,13 @@ def _restore_deployed(run, kw, root):
             continue
         want = (run(["git", "ls-tree", "FETCH_HEAD", "--", f], **kw).stdout or "").split()
         have = (run(["git", "hash-object", "--", f], **kw).stdout or "").strip()
+        head = (run(["git", "ls-tree", "HEAD", "--", f], **kw).stdout or "").split()
+        if len(head) >= 3 and have and have == head[2] and not (len(want) >= 3 and have == want[2]):
+            continue                    # 17 Dec: unchanged since HEAD, so it cannot block (laptop-only log)
         if len(want) < 3 or not have or have != want[2]:
             kept.append(f)
             continue
-        if (run(["git", "ls-tree", "HEAD", "--", f], **kw).stdout or "").strip():
+        if head:
             run(["git", "checkout", "HEAD", "--", f], **kw)
         else:
             path.unlink()
@@ -131,9 +134,48 @@ def _adopt_fetched(run, kw):
         head, len(diff), "" if len(diff) == 1 else "s")
 
 
+# 17 Dec: files the laptop's own daily check (jh/doctor.py) may commit without blocking GitHub updates.
+LAPTOP_ONLY_FILES = ("docs/DAILY_CHECK_LOG.md",)
+
+
+def _blob(run, kw, rev, f):
+    out = (run(["git", "ls-tree", rev, "--", f], **kw).stdout or "").split()
+    return out[2] if len(out) >= 3 else ""
+
+
+def _merge_laptop_log(run, kw, root):
+    """17 Dec: the laptop's daily check commits its log (and, on 17 Dec, the files a deploy had copied in) on the
+    laptop and never pushes, so main diverged from GitHub and every hourly `pull --ff-only` failed ("Not possible to
+    fast-forward"), 16 Dec 14:24 onwards. When every file the laptop-only commits changed is either its own log
+    (LAPTOP_ONLY_FILES) or already identical to GitHub's version, merging GitHub in brings exactly GitHub's code plus
+    the laptop log. Any other laptop-only change (a real local fix) -> nothing is merged, only logged. A merge that
+    stops (conflict, local edits) is aborted. -> (merged, note)."""
+    if run(["git", "rev-parse", "--verify", "-q", "FETCH_HEAD"], **kw).returncode != 0:
+        return False, "diverged from GitHub and nothing fetched"
+    base = (run(["git", "merge-base", "HEAD", "FETCH_HEAD"], **kw).stdout or "").strip()
+    if not base:
+        return False, "diverged from GitHub with no common commit"
+    names = (run(["git", "diff", "-z", "--name-only", base, "HEAD"], **kw).stdout or "").split("\0")
+    other = [f for f in (n.strip() for n in names) if f and f.replace("\\", "/") not in LAPTOP_ONLY_FILES
+             and _blob(run, kw, "HEAD", f) != _blob(run, kw, "FETCH_HEAD", f)]
+    if other:
+        return False, "diverged from GitHub; laptop-only changes not on GitHub: %s" % ", ".join(other[:5])
+    merge = ["git", "merge", "--no-edit", "-q", "-m", "Merge GitHub into the laptop check log", "FETCH_HEAD"]
+    r = run(merge, **kw)
+    if r.returncode != 0 and "would be overwritten" in ((r.stderr or "") + (r.stdout or "")):
+        restored, kept = _restore_deployed(run, kw, root)      # deploy copies equal to GitHub's version
+        if restored and not kept:
+            r = run(merge, **kw)
+    if r.returncode != 0:
+        if run(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], **kw).returncode == 0:
+            run(["git", "merge", "--abort"], **kw)
+        return False, ("merging GitHub into the laptop log failed: %s" % (r.stderr or r.stdout or "")).strip()[-300:]
+    return True, "merged"
+
+
 def git_pull(root=None, timeout=120, run=None):
-    """(changed, note): `git pull --ff-only origin <branch>` in the app folder. Never merges, never discards local
-    edits. 10 Dec: the laptop's main had no upstream, so a plain `git pull` failed every hour; files a deploy copied
+    """(changed, note): `git pull --ff-only origin <branch>` in the app folder. Never discards local edits; merges only
+    when the laptop's own commits hold nothing but its check log or files equal to GitHub's (17 Dec). 10 Dec: the laptop's main had no upstream, so a plain `git pull` failed every hour; files a deploy copied
     in that already match GitHub no longer block the pull."""
     root = Path(root or ROOT)
     if not (root / ".git").exists() or not (run or shutil.which("git")):
@@ -152,7 +194,15 @@ def git_pull(root=None, timeout=120, run=None):
             restored, kept = _restore_deployed(run, kw, root)
             if restored and not kept:
                 r = run(pull, **kw)
+        err = ((r.stderr or "") + (r.stdout or "")).lower()
+        if r.returncode != 0 and ("not possible to fast-forward" in err or "diverg" in err):
+            merged, note = _merge_laptop_log(run, kw, root)
+            if not merged:
+                return False, note
+            r = subprocess.CompletedProcess(pull, 0, "", "")
         after = run(["git", "rev-parse", "HEAD"], **kw).stdout.strip()
+        if r.returncode == 0 and after == before and err:
+            r = subprocess.CompletedProcess(pull, 1, "", err)       # "merged" but HEAD did not move
     except Exception as e:
         return False, "%s: %s" % (type(e).__name__, e)
     if r.returncode != 0:
