@@ -143,6 +143,31 @@ def _blob(run, kw, rev, f):
     return out[2] if len(out) >= 3 else ""
 
 
+def _github_had(run, kw, base, f, blob):
+    """18 Dec: the 17 Dec laptop check committed deployed build 2026-12-16.1 files; GitHub then moved to 17.1, so
+    those files no longer equalled FETCH_HEAD and blocked every merge ("laptop-only changes: jh/__init__.py,
+    web/app.js"). A laptop version GitHub itself had at some commit since the merge base is an old deploy copy,
+    not a local fix: GitHub's newer version wins."""
+    revs = (run(["git", "rev-list", "%s..FETCH_HEAD" % base, "--", f], **kw).stdout or "").split()
+    return any(_blob(run, kw, rev, f) == blob for rev in revs[:50])
+
+
+def _take_github_side(run, kw, superseded, r):
+    """Merge stopped on conflicts: if every conflicted file is a superseded deploy copy, take GitHub's side of each
+    and finish the merge; otherwise leave r (failed) so the caller aborts."""
+    if run(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], **kw).returncode != 0:
+        return r
+    conflicted = [f.strip() for f in (run(["git", "diff", "-z", "--name-only", "--diff-filter=U"], **kw).stdout
+                                      or "").split("\0") if f.strip()]
+    if not conflicted or any(f not in superseded for f in conflicted):
+        return r
+    for f in conflicted:
+        run(["git", "checkout", "--theirs", "--", f], **kw)
+        run(["git", "add", "--", f], **kw)
+    done = run(["git", "commit", "--no-edit", "-q"], **kw)
+    return done if done.returncode != 0 else subprocess.CompletedProcess(done.args, 0, "", "")
+
+
 def _merge_laptop_log(run, kw, root):
     """17 Dec: the laptop's daily check commits its log (and, on 17 Dec, the files a deploy had copied in) on the
     laptop and never pushes, so main diverged from GitHub and every hourly `pull --ff-only` failed ("Not possible to
@@ -156,8 +181,17 @@ def _merge_laptop_log(run, kw, root):
     if not base:
         return False, "diverged from GitHub with no common commit"
     names = (run(["git", "diff", "-z", "--name-only", base, "HEAD"], **kw).stdout or "").split("\0")
-    other = [f for f in (n.strip() for n in names) if f and f.replace("\\", "/") not in LAPTOP_ONLY_FILES
-             and _blob(run, kw, "HEAD", f) != _blob(run, kw, "FETCH_HEAD", f)]
+    other, superseded = [], []
+    for f in (n.strip() for n in names):
+        if not f or f.replace("\\", "/") in LAPTOP_ONLY_FILES:
+            continue
+        mine = _blob(run, kw, "HEAD", f)
+        if mine == _blob(run, kw, "FETCH_HEAD", f):
+            continue
+        if mine and _github_had(run, kw, base, f, mine):
+            superseded.append(f)
+            continue
+        other.append(f)
     if other:
         return False, "diverged from GitHub; laptop-only changes not on GitHub: %s" % ", ".join(other[:5])
     merge = ["git", "merge", "--no-edit", "-q", "-m", "Merge GitHub into the laptop check log", "FETCH_HEAD"]
@@ -166,6 +200,8 @@ def _merge_laptop_log(run, kw, root):
         restored, kept = _restore_deployed(run, kw, root)      # deploy copies equal to GitHub's version
         if restored and not kept:
             r = run(merge, **kw)
+    if r.returncode != 0 and superseded:
+        r = _take_github_side(run, kw, superseded, r)
     if r.returncode != 0:
         if run(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], **kw).returncode == 0:
             run(["git", "merge", "--abort"], **kw)
