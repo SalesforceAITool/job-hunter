@@ -209,6 +209,7 @@ def _migrate(conn):
     try:
         from . import replies             # once: stored replies re-read with today's classifier (15 Dec)
         replies.reclassify_stored(conn)
+        replies.rematch_inbound(conn)     # once: inbound mail matched again (18 Dec, IDR went to Next Ventures)
     except Exception:
         pass
 

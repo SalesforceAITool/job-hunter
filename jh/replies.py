@@ -147,22 +147,85 @@ def company_tokens(company):
     return [t for t in toks if len(t) >= 4 and t not in _STOP]
 
 
+_LEGAL = {"inc", "llc", "ltd", "limited", "pvt", "private", "corp", "corporation", "co", "plc", "gmbh", "the"}
+
+
+def _name_words(company):
+    """Lowercase words of the company's own name: the part before a comma or "(", without legal suffixes
+    ("IDR, Inc." -> ["idr"], "Next Ventures" -> ["next", "ventures"], "Capgemini (via X)" -> ["capgemini"])."""
+    head = re.split(r"[,(]", company or "", maxsplit=1)[0]
+    return [w for w in re.findall(r"[a-z0-9]+", head.lower()) if w not in _LEGAL]
+
+
 def match_company(msg, companies):
-    """companies: [(job_id, company)] -> job_id whose company the inbound message is about, else None."""
+    """companies: [(job_id, company)] -> job_id whose company the inbound message is about, else None.
+
+    18 Dec 2026: IDR's "take the next step" screening mail (idrrecruiting@idr-inc.com, an Easy Apply reply) went to
+    the Next Ventures agency job: "IDR" has no token of 4+ letters, so its domain never matched, and Next Ventures'
+    only distinctive token was the English word "next". Now the whole short name also matches a domain label
+    ("idr" in idr-inc.com), and a name reduced to one token by the generic-word list must appear as a phrase
+    ("next ventures"), not as a lone word."""
     frm = (msg.get("from_addr") or "").lower()
     dom = frm.split("@")[-1]
+    labels = set(re.split(r"[.-]", dom))
     head = "%s\n%s" % (msg.get("subject") or "", (msg.get("text") or "")[:800])
     head_l = head.lower()
     best = None
     for jid, comp in companies:
         toks = company_tokens(comp)
-        if not toks:
-            continue
-        if any(t in dom for t in toks):
+        words = _name_words(comp)
+        compact = "".join(words)
+        if toks and any(t in dom for t in toks):
             return jid
-        if best is None and all(re.search(r"\b%s\b" % re.escape(t), head_l) for t in toks[:2]):
+        if len(compact) >= 3 and compact not in _STOP and (compact in labels or compact == "".join(dom.split(".")[:-1])):
+            return jid
+        if best is not None or not toks:
+            continue
+        if len(toks) == 1 and len(words) > 1 and len(toks[0]) <= 4:   # "next", "lean": common words
+            if re.search(r"\b%s\b" % r"\W+".join(map(re.escape, words)), head_l):
+                best = jid
+        elif all(re.search(r"\b%s\b" % re.escape(t), head_l) for t in toks[:2]):
             best = jid
     return best
+
+
+REMATCH_KEY = "inbound_rematch_v1"
+
+
+def rematch_inbound(conn, days=7) -> list:
+    """Once (18 Dec 2026): inbound replies of the last days matched again with today's match_company. A reply that
+    now belongs to another applied job moves there (that job becomes 'replied' unless it is a rejection); the old job
+    goes back to 'bounced'/'contacted'/'qualified' from its own emails when no other reply points at it."""
+    try:
+        if conn.execute("SELECT 1 FROM app_meta WHERE k=?", (REMATCH_KEY,)).fetchone():
+            return []
+        from datetime import timedelta
+        from . import db
+        from .followups import _applied_companies
+        since = (db.today_ist() - timedelta(days=days)).isoformat()
+        rows = conn.execute("SELECT id, job_id, from_addr, subject, snippet, category FROM replies"
+                            " WHERE kind='inbound' AND received_at>=?", (since,)).fetchall()
+        comps = _applied_companies(conn)
+    except Exception:
+        return []
+    moved = []
+    for r in rows:
+        new = match_company({"from_addr": r["from_addr"], "subject": r["subject"], "text": r["snippet"]}, comps)
+        if not new or new == r["job_id"]:
+            continue
+        conn.execute("UPDATE replies SET job_id=? WHERE id=?", (new, r["id"]))
+        if r["category"] != "rejection":
+            conn.execute("UPDATE jobs SET status='replied', updated_at=? WHERE id=?", (db.now_iso(), new))
+        old = r["job_id"]
+        if old and not conn.execute("SELECT 1 FROM replies WHERE job_id=? AND COALESCE(kind,'reply') IN"
+                                    " ('reply','inbound')", (old,)).fetchone():
+            st = [e["status"] for e in conn.execute("SELECT status FROM emails WHERE job_id=?", (old,))]
+            back = "contacted" if "sent" in st else "bounced" if "bounced" in st else "qualified"
+            conn.execute("UPDATE jobs SET status=?, updated_at=? WHERE id=? AND status='replied'",
+                         (back, db.now_iso(), old))
+        moved.append({"id": r["id"], "from": r["from_addr"], "old_job": old, "new_job": new})
+    conn.execute("INSERT OR REPLACE INTO app_meta(k, v) VALUES(?, ?)", (REMATCH_KEY, str(len(moved))))
+    return moved
 
 
 RECLASS_KEY = "replies_reclass_v1"
