@@ -64,6 +64,20 @@ def blocked(conn, now=None) -> str:
     return ""
 
 
+def needs_action(conn) -> str:
+    """25 Dec: what only Akshay can fix, for the daily report. Unlike blocked() this does not depend on the 30/60 min
+    retry timers: the keys stay until a run works again (mark_login_ok / chromegate.mark_ok). On 25 Dec the report
+    said only "0 applied" while the Claude login had been expired for 7 days."""
+    if chromegate._get(conn, LOGIN_KEY) is not None:
+        return ("Claude login on the laptop has expired, so no AI lane (Easy Apply, posts, agencies, boards) can run."
+                " Open a terminal on the laptop, run  claude auth login  and sign in.")
+    if chromegate._get(conn, chromegate.UNTIL_KEY) is not None:
+        return ("The Job Hunter Chrome is not connected (Chrome closed, or the Claude extension signed out), so"
+                " Easy Apply and the other Chrome lanes wait. Open the Job Hunter Chrome and check the Claude extension"
+                " and LinkedIn are signed in.")
+    return ""
+
+
 def mark_unstarted(conn, run_id):
     chromegate._set(conn, UNSTARTED + str(run_id), db.now_iso())
 

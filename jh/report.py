@@ -182,6 +182,12 @@ def collect(conn, start, end) -> dict:
     except Exception as e:                       # the report never fails over this
         log.warning("report: sending status: %s", e)
         out["outbox_waiting"], out["accounts"] = 0, []
+    try:                                         # 25 Dec: say what only Akshay can fix, first
+        from . import enginegate
+        out["action"] = enginegate.needs_action(conn)
+    except Exception as e:
+        log.warning("report: action check: %s", e)
+        out["action"] = ""
     return out
 
 
@@ -226,7 +232,7 @@ def health(s, cfg=None) -> dict:
             "replies": len(s.get("replies") or []), "not_sent": len(s.get("not_sent") or []),
             "waiting": len(s.get("waiting") or []), "outbox": s.get("outbox_waiting", 0), "ai_usd": s.get("ai_usd", 0), "runs": s.get("runs") or {},
             "off_min": gaps_min, "accounts": accounts, "reply_status": s.get("reply_status") or {},
-            "totals": s.get("totals") or {}, "git_pull": s.get("git_pull") or "",
+            "totals": s.get("totals") or {}, "action": s.get("action") or "", "git_pull": s.get("git_pull") or "",
             "self_check": {k: (s.get("doctor") or {}).get(k) for k in ("date", "ok", "restored", "build_after", "cost_usd")},
             "problems": [{"lane": p["lane"], "level": p["level"], "count": p["count"], "message": p["message"][:200]}
                          for p in (s.get("problems") or [])]}
@@ -251,6 +257,10 @@ def render(s, title_day=None) -> tuple:
     n_ea, n_po, n_em = len(s["easy_apply"]), len(s["portals"]), len(s["emails"])
     subject = "Job Hunter %s: %d applied (%d Easy Apply%s), %d recruiter email%s" % (
         day, n_ea + n_po, n_ea, (", %d portal" % n_po) if n_po else "", n_em, "" if n_em == 1 else "s")
+    action = s.get("action") or ""
+    if action:
+        subject = "ACTION NEEDED: %s — %s" % (
+            "Claude login expired" if "Claude login" in action else "Job Hunter Chrome not connected", subject)
     cycles = sum(s["runs"].values())
     summary = [
         ("Applications submitted end to end", n_ea + n_po, True),
@@ -330,6 +340,8 @@ def render(s, title_day=None) -> tuple:
 
     # ---- plain text
     lines = ["Job Hunter — daily report", _label_window(s), ""]
+    if action:
+        lines += ["ACTION NEEDED: " + action, ""]
     for label, n, top in summary:
         lines.append("%-46s %s" % (label, n) if top else "%-46s %s" % (label, n))
     for title, rows in sections:
@@ -352,7 +364,11 @@ def render(s, title_day=None) -> tuple:
         for label, n, top in summary)
     body = ['<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#1d1d1f;max-width:760px">',
             '<h2 style="margin:0 0 4px;font-size:18px">Job Hunter — daily report</h2>',
-            '<div style="color:#666;margin-bottom:14px">%s</div>' % e(_label_window(s)),
+            '<div style="color:#666;margin-bottom:14px">%s</div>' % e(_label_window(s))]
+    if action:
+        body.append('<div style="background:#fdecea;color:#8a1c1c;border-radius:8px;padding:10px 12px;margin-bottom:14px;'
+                    'font-weight:600">ACTION NEEDED: %s</div>' % e(action))
+    body += [
             '<table style="border-collapse:collapse;background:#f6f7f9;border-radius:8px;min-width:360px">%s</table>' % rows_html]
     for title, rows in sections:
         if not rows:
