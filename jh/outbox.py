@@ -23,6 +23,8 @@ from . import db, events, mailer, sendguard
 log = logging.getLogger("jobhunter.outbox")
 MAX_ATTEMPTS = 5
 RETRY_MIN = 15
+NET_KEY = "outbox_net_down_until"
+NET_WAIT_S = 5 * 60    # 25 Dec: no network - wait, without using up any message's tries
 WAIT_MIN = 30          # paused / capped: look again after this long
 
 
@@ -116,6 +118,12 @@ def tick(conn, cfg, now=None, send_fn=None) -> dict:
     rows = pending_rows(conn)
     if not rows:
         return {}
+    try:
+        net_until = float(sendguard._get(conn, NET_KEY) or 0)
+    except (TypeError, ValueError):
+        net_until = 0.0
+    if net_until > now:
+        return {"waiting": "no network on this laptop (Gmail not reachable); trying again shortly"}
     last_why = ""
     for row in rows:
         prefer = None if row["kind"] == "initial" else sendguard.sender_of(row, cfg)
@@ -151,6 +159,10 @@ def _send_one(conn, cfg, row, acct, now, send_fn):
                          (addr, db.now_iso(), (err + " - may have been delivered; not retried")[:1000], row["id"]))
             sendguard.mark_sent(conn, addr, now)
             return {"sent": row["id"], "maybe": True}
+        if getattr(e, "network", False):        # never reached Gmail: not a failed try, not the account's fault
+            sendguard._set(conn, NET_KEY, now + NET_WAIT_S)
+            conn.execute("UPDATE emails SET next_try=?, error=? WHERE id=?", (_later(RETRY_MIN), err[:1000], row["id"]))
+            return {"waiting": "no network: %s" % err[:120]}
         kind = sendguard.on_send_error(conn, cfg, addr, err)
         if kind in ("limit", "auth"):
             conn.execute("UPDATE emails SET next_try=?, error=? WHERE id=?", (_later(WAIT_MIN), err[:1000], row["id"]))

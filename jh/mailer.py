@@ -34,9 +34,10 @@ log = logging.getLogger("jobhunter.mailer")
 
 
 class MailError(Exception):
-    def __init__(self, msg, maybe_sent=False):
+    def __init__(self, msg, maybe_sent=False, network=False):
         super().__init__(msg)
         self.maybe_sent = maybe_sent  # True: the message was handed to Gmail, it may have been delivered
+        self.network = network        # True: Gmail was never reached (no network / DNS): not the message's fault
 
 
 def _email_cfg(cfg):
@@ -121,7 +122,9 @@ def send(cfg, to, subject, body, attachment_path=None, in_reply_to=None, referen
             return msg["Message-ID"]
         # SMTPDataError: Gmail answered the message itself with a refusal (e.g. 550 5.4.5 daily sending limit) - it
         # was NOT delivered, so it must not be recorded as sent (11 Nov: 15 follow-ups were counted as sent that way)
-        raise MailError("SMTP send failed: %s" % e,
+        # 25 Dec: "[Errno 11001] getaddrinfo failed" (laptop offline) burnt the outbox's tries; flag it as network
+        network = not handed and isinstance(e, OSError) and not isinstance(e, smtplib.SMTPException)
+        raise MailError("SMTP send failed: %s" % e, network=network,
                         maybe_sent=handed and not isinstance(e, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused,
                                                                  smtplib.SMTPDataError)))
     return msg["Message-ID"]
