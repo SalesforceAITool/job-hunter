@@ -29,7 +29,11 @@ _REJECT = re.compile(r"unfortunately|not (?:be )?moving forward|decided to (?:mo
                      r"(?:should|must|needs? to|has to|have to) be (?:based|located|residing|living) (?:in|within|out of) "
                      r"(?:the )?(?:usa?|u\.s\.a?\.?|united states|uk|united kingdom|europe|eu|canada|australia)\b|"
                      r"\b(?:usa?|us|uk) (?:citizens?|residents?|based candidates?|immigrants?) only\b|"
-                     r"\bonly (?:for |open to )?(?:usa?|us|uk)[- ](?:citizens?|residents?|based)", re.I)
+                     r"\bonly (?:for |open to )?(?:usa?|us|uk)[- ](?:citizens?|residents?|based)|"
+                     # 26 Dec: Kriit "the CLM position is on hold ... I'll connect with you" was a call_request, and
+                     # Radioactive "Non-profit cloud experience is mandatory" was 'other'; both are a no for now.
+                     r"\b(?:is|are|was|has been|been|put|kept) (?:currently |now |temporarily )?on hold\b|"
+                     r"\b(?:experience|exposure|certification|background) (?:is|was) (?:mandatory|compulsory|a must)\b", re.I)
 _INTERVIEW = re.compile(r"\binterview(?:s|ing)?\b(?!\s+(?:prep|tips))|invite you to (?:a|an|the)\s+(?:call|meeting|discussion)|"
                         r"calendly\.com|teams\.microsoft\.com/(?:l/meetup|meet/)|microsoft teams meeting|zoom\.us/j/|meet\.google\.com|"
                         r"(?:schedule|book|pick) (?:a |your )?(?:time|slot)|time slots?|next round|technical round|"
@@ -228,7 +232,7 @@ def rematch_inbound(conn, days=7) -> list:
     return moved
 
 
-RECLASS_KEY = "replies_reclass_v1"
+RECLASS_KEY = "replies_reclass_v2"  # v2 (26 Dec): "on hold", "X experience is mandatory"
 
 
 def reclassify_stored(conn) -> list:
