@@ -69,6 +69,38 @@ def expire_nudges(conn, days=NUDGE_TTL_DAYS) -> int:
                         ("nudge expired in the outbox (queued more than %d days)" % days, cut)).rowcount
 
 
+TICK_KEY = "outbox_last_tick"
+DOWN_GAP_S = 1800
+MAX_SHIFT_S = 14 * 86400
+
+
+def carry_downtime(conn, now) -> int:
+    """Time the app was not running does not count toward a queued nudge's 7 days (26 Dec: the laptop was off most of
+    19-24 Dec and 25 nudges expired unsent). Each tick stores its time; when the next tick comes more than 30 min
+    later, queued nudges move forward by that gap (at most 14 days). A Claude-login outage does not stop the outbox,
+    so it does not count. The real send overwrites sent_at anyway."""
+    last = sendguard._get(conn, TICK_KEY)
+    sendguard._set(conn, TICK_KEY, str(now))
+    try:
+        gap = now - float(last)
+    except (TypeError, ValueError):
+        return 0
+    if gap < DOWN_GAP_S:
+        return 0
+    shift = timedelta(seconds=min(gap, MAX_SHIFT_S))
+    rows = conn.execute("SELECT id, sent_at FROM emails WHERE status='sending' AND COALESCE(queued,0)=1"
+                        " AND kind<>'initial' AND sent_at IS NOT NULL").fetchall()
+    for r in rows:
+        ts = db.parse_ts(r["sent_at"])
+        if ts is None:
+            continue
+        conn.execute("UPDATE emails SET sent_at=? WHERE id=?",
+                     ((ts + shift).replace(microsecond=0).isoformat(), r["id"]))
+    if rows:
+        log.info("outbox: app was down %.1f h; %d queued nudges keep their 7 days", gap / 3600, len(rows))
+    return len(rows)
+
+
 def pending_rows(conn, limit=30):
     """First emails first, then outside-India threads (Akshay's goal), then India; oldest first inside each."""
     now = db.now_iso()
@@ -114,6 +146,7 @@ def tick(conn, cfg, now=None, send_fn=None) -> dict:
     requeue_limit_failures(conn)
     fail_stranded(conn)
     cancel_replied(conn)
+    carry_downtime(conn, now)
     expire_nudges(conn)
     rows = pending_rows(conn)
     if not rows:
