@@ -24,7 +24,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from . import db, dedupe
 
@@ -299,8 +299,9 @@ def cut_cap_after_limit(conn, addr, when) -> int:
     if cur and when.timestamp() - float(cur.get("set", 0)) < 24 * 3600 and float(cur.get("until", 0)) > now_s:
         return int(cur.get("cap") or 0)                    # same lockout: the first notice decided
     cap = max(CAPCUT_MIN, accepted_before(conn, addr, when) - 1)
-    if cur and float(cur.get("until", 0)) > now_s:
-        cap = min(cap, int(cur.get("cap") or cap) + 1)     # a repeat inside the cut window never raises it much
+    eff = cap_cut(conn, addr) if cur else None
+    if eff:
+        cap = min(cap, eff + 1)    # a repeat inside the cut window or the climb back never raises it much
     until = when.timestamp() + CAPCUT_DAYS * 86400
     if until <= now_s:
         return 0
@@ -327,9 +328,26 @@ def cap_cut(conn, addr):
         if last_lock:
             cut_cap_after_limit(conn, addr, last_lock)
         cur = _capcut_get(conn, addr)
-    if cur and float(cur.get("until", 0)) > db.now().timestamp():
-        return int(cur.get("cap") or 0) or None
-    return None
+    if not cur or not int(cur.get("cap") or 0):
+        return None
+    if float(cur.get("until", 0)) > db.now().timestamp():
+        return int(cur.get("cap"))
+    # 27 Dec: when the cut ended the cap jumped straight back to 25, and Gmail refused again within 1-4 days (6, 15
+    # and 26 Dec). Now it climbs back by one per day on which the account really sent (laptop-off days don't count);
+    # daily_cap() takes the lower of this and the normal cap.
+    return int(cur.get("cap")) + _send_days_since(conn, addr, float(cur.get("until", 0)))
+
+
+def _send_days_since(conn, addr, since_s) -> int:
+    since = datetime.fromtimestamp(since_s, db.IST).replace(microsecond=0)
+    days = set()
+    for (t,) in conn.execute("SELECT sent_at FROM emails WHERE lower(COALESCE(sender,''))=? AND status IN ('sent','bounced')"
+                             " AND COALESCE(error,'') NOT LIKE ? AND sent_at>=?",
+                             (_norm(addr), LIMIT_REQUEUE, since.isoformat()[:10])).fetchall():
+        ts = db.parse_ts(t)
+        if ts and ts.timestamp() >= since_s:
+            days.add(ts.astimezone(db.IST).date())
+    return len(days)
 
 
 def status(conn, cfg, now=None) -> list:
