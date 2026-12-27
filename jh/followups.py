@@ -404,7 +404,12 @@ def run_followups(conn, run_id, cfg, emit_fn=None, stop_event=None, today=None) 
                     bounces = mb.find_bounces(14)   # 27 Nov: 7 days missed bounces between runs
                     burst = _limit_bursts(bounces)
                     streak = _account_streak(conn, acct["address"], bounces)
-                    for j, b in enumerate(bounces):
+                    # 27 Dec: oldest notice first - find_bounces returns newest first, so the adaptive cap was
+                    # set from the LAST notice of a lockout, counting earlier refused sends as accepted
+                    order = sorted(range(len(bounces)),
+                                   key=lambda k: (db.parse_ts(bounces[k].get("date")) or db.now()).timestamp())
+                    for j in order:
+                        b = bounces[j]
                         # Gmail's limit notices come as a burst of "failures" within a minute or two (26 Nov: 9 at
                         # 14:39-14:40 for valid addresses); the outbox spaces sends out, so real bounces never do
                         if b.get("limit") or j in burst or j in streak:
@@ -558,10 +563,8 @@ def _mark_limit(conn, cfg, acct, b, emit, counts, streak=False):
         sendguard.pause(conn, acct["address"], (until_s - db.now().timestamp()) / 3600.0,
                         "Gmail limit notice: " + (b.get("subject") or ""))
     counts["limit_notices"] = counts.get("limit_notices", 0) + 1
-    cap = sendguard.cut_cap_after_limit(conn, acct["address"], when)
-    if cap:
-        counts["cap_now"] = cap
     if not addr:
+        _cut_cap(conn, acct, when, counts)
         return
     # the message that hit the limit: sent from this account to this address within 15 minutes before the notice
     lo = (when - timedelta(minutes=15)).replace(microsecond=0).isoformat()
@@ -573,9 +576,18 @@ def _mark_limit(conn, cfg, acct, b, emit, counts, streak=False):
         conn.execute("UPDATE emails SET status='sending', queued=1, sender=?, next_try=?, error=? WHERE id=?",
                      (acct["address"], datetime.fromtimestamp(retry_s, db.IST).replace(microsecond=0).isoformat(),
                       "Gmail limit notice: sent again later", row["id"]))
+    # the refused send is requeued first, so the cap below counts only what Gmail really accepted
+    _cut_cap(conn, acct, when, counts)
     emit(LANE, "warning", "Gmail limit notice for %s (sent from %s): not a dead address%s"
          % (addr or "?", acct["address"], "; the message goes out again later" if row else ""), "warn",
          {"email": addr, "account": acct["address"]})
+
+
+def _cut_cap(conn, acct, when, counts):
+    from . import sendguard
+    cap = sendguard.cut_cap_after_limit(conn, acct["address"], when)
+    if cap:
+        counts["cap_now"] = cap
 
 
 def _undo_bounce(conn, addr, b):
