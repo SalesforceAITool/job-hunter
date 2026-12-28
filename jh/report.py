@@ -431,6 +431,10 @@ def due(conn, cfg=None, now_dt=None):
     last = db.parse_ts(_meta(conn, META_KEY))
     if last and last >= slot:
         return None
+    # 28 Dec: a late report (yesterday's slot, held back by the Gmail cap) that went out earlier on this slot's own day
+    # is already titled with this day - the 23:00 slot sent a second "Sun 27 Dec" report 41 min later. One per day.
+    if last and last.date() == slot.date():
+        return None
     # 16 Nov: the first report went out the moment Job Hunter started after 5 days off - all zeros, which read as
     # "it is not applying". Now a report that is late (laptop off at report time) goes out on start only if Job Hunter
     # actually did something since the last one; otherwise it waits for the next report time and covers it all.
