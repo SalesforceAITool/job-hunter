@@ -397,6 +397,7 @@ def send(conn, cfg, start, end, title_day=None) -> dict:
     s = collect(conn, start, end)
     subject, text, html_body = render(s, title_day)
     send_cfg = cfg
+    acct = None
     try:                         # 27 Nov: from a Gmail account that is not paused by Gmail's sending limit
         from . import sendguard
         if (cfg.get("email") or {}).get("backend", "smtp") == "smtp":
@@ -411,6 +412,12 @@ def send(conn, cfg, start, end, title_day=None) -> dict:
         mailer.send(send_cfg, st["to"], subject, text, html=html_body)
     except Exception as e:
         return {"ok": False, "error": str(e)[:300], "subject": subject}
+    try:                         # 28 Dec: Gmail counts the report too, so the account's rolling cap must count it
+        from . import sendguard
+        if send_cfg is not cfg and acct:
+            sendguard.note_report(conn, acct["address"])
+    except Exception as e:
+        log.warning("report: cap note: %s", e)
     return {"ok": True, "to": st["to"], "subject": subject, "applied": s["applied"], "emails": len(s["emails"])}
 
 

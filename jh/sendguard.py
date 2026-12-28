@@ -192,7 +192,22 @@ def _first_use(conn, addr, now_iso):
     return v
 
 
-LIMIT_REQUEUE = "Gmail limit notice%"     # followups puts a send Gmail accepted then refused back in the outbox
+LIMIT_REQUEUE = "Gmail limit notice%"
+REPORT_KEY = "report_sent:"               # 28 Dec: the daily report has no emails row; its last send time lives here
+
+
+def note_report(conn, addr, ts=None):
+    """The daily report went out from `addr` (report.send calls mailer.send directly, no emails row)."""
+    _set(conn, REPORT_KEY + _norm(addr), ts or db.now().replace(microsecond=0).isoformat())
+
+
+def _report_ts(conn, addr, cut):
+    """Epoch second of the account's last daily report when it is inside the window starting at `cut`, else None."""
+    try:
+        t = db.parse_ts(_get(conn, REPORT_KEY + _norm(addr)))
+    except Exception:
+        return None
+    return t.timestamp() if t and t.timestamp() >= cut else None     # followups puts a send Gmail accepted then refused back in the outbox
 
 
 def _sent_since(conn, addr, hours, kinds=None) -> int:
@@ -208,7 +223,10 @@ def _sent_since(conn, addr, hours, kinds=None) -> int:
         args += list(kinds)
     rows = conn.execute(sql, args).fetchall()
     cut = db.parse_ts(since).timestamp()
-    return sum(1 for r in rows if db.parse_ts(r[0]) and db.parse_ts(r[0]).timestamp() >= cut)
+    n = sum(1 for r in rows if db.parse_ts(r[0]) and db.parse_ts(r[0]).timestamp() >= cut)
+    if not kinds and _report_ts(conn, addr, cut) is not None:
+        n += 1                                 # 28 Dec: the daily report took a Gmail slot too
+    return n
 
 
 def sent_today(conn, addr) -> int:
@@ -383,7 +401,11 @@ def next_free(conn, cfg, now=None) -> float:
             " COALESCE(error,'') LIKE ?) AND status IN ('sent','bounced','sending') AND sent_at>=?",
             (_norm(addr), LIMIT_REQUEUE, since[:10])).fetchall()
         cut = db.parse_ts(since).timestamp()
-        ts = sorted(x.timestamp() for x in (db.parse_ts(r[0]) for r in rows) if x and x.timestamp() >= cut)
+        ts = [x.timestamp() for x in (db.parse_ts(r[0]) for r in rows) if x and x.timestamp() >= cut]
+        rt = _report_ts(conn, addr, cut)
+        if rt is not None:
+            ts.append(rt)                      # 28 Dec: the daily report counts toward the cap
+        ts.sort()
         if cap > 0 and len(ts) >= cap:
             t = max(t, ts[len(ts) - cap] + 86400 + 60)     # enough sends have aged out to be under the cap
         if t <= now:
