@@ -189,16 +189,20 @@ def known_job(conn, ext_id: str) -> bool:
     return False
 
 
-def queued(conn, limit=MAX_TARGETS, since="") -> list:
+def queued(conn, limit=MAX_TARGETS, since="", newest=False) -> list:
+    order = "first_seen DESC, ext_id" if newest else "first_seen, ext_id"
     return [dict(r) for r in conn.execute(
-        "SELECT * FROM watch_seen WHERE status='queued' AND COALESCE(first_seen,'')>=? ORDER BY first_seen, ext_id LIMIT ?",
+        "SELECT * FROM watch_seen WHERE status='queued' AND COALESCE(first_seen,'')>=? ORDER BY " + order + " LIMIT ?",
         (since, limit))]
 
 
 def fresh_queue(conn, room) -> list:
-    """Queued Easy Apply jobs first seen in the last 2 days, outside India first (27 Nov)."""
+    """Queued Easy Apply jobs first seen in the last 2 days, outside India first (27 Nov), newest first within a region.
+    29 Dec: oldest-first with LIMIT 50 meant that after an outage (75 queued) the first runs took week-old cards and the
+    25 newest were not even looked at; Akshay wants to be among the first applicants, so the freshest cards go first."""
     cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
-    return sorted(queued(conn, limit=50, since=cutoff), key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, room)]
+    rows = queued(conn, limit=50, since=cutoff, newest=True)
+    return sorted(rows, key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, room)]
 
 
 PROBE_WAIT_S = 2 * 3600          # public list unreadable for less than this since the last good check -> just wait
