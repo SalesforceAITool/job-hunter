@@ -147,9 +147,35 @@ EA_BAD = re.compile(r"architect|product (manager|owner)|project manager|program 
                     r"on-?site|hybrid", re.I)
 
 
-def ea_title_ok(title: str) -> bool:
+# 29 Dec: "Senior Salesforce Engineer(w2 only)", "Salesforce Developer-W2 Position" and "Senior Salesforce Developer
+# (14+years)" passed this free filter and would each cost an AI run. W2 is US-only employment (Akshay works from India);
+# a title that also offers C2C/1099 stays. Years: the lower bound of a range, as screen.years_required does.
+EA_W2 = re.compile(r"\bw-?2\b", re.I)
+EA_W2_OK = re.compile(r"\bc2c\b|corp[\s-]*to[\s-]*corp|\b1099\b", re.I)
+EA_YRS = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|\u2013|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b", re.I)
+
+
+def _max_years():
+    try:
+        return min(30, max(1, int(config.load().get("max_years_required", 7) or 7)))
+    except Exception:
+        return 7
+
+
+def ea_title_reason(title: str, region: str = "") -> str:
+    """Why the no-AI Easy Apply queue ignores this title ('' = keep)."""
     t = title or ""
-    return title_ok(t) and bool(EA_DEV.search(t)) and not EA_BAD.search(t)
+    if region != "india" and EA_W2.search(t) and not EA_W2_OK.search(t):
+        return "W2 only (US employment)"
+    m = EA_YRS.search(t)
+    if m and int(m.group(1)) > _max_years():
+        return "title asks %s+ years" % m.group(1)
+    return ""
+
+
+def ea_title_ok(title: str, region: str = "") -> bool:
+    t = title or ""
+    return title_ok(t) and bool(EA_DEV.search(t)) and not EA_BAD.search(t) and not ea_title_reason(t, region)
 
 
 # --------------------------------------------------------------------------- seen store
@@ -164,7 +190,9 @@ def record_cards(conn, region: str, cards: list) -> list:
         status, reason = "queued", None
         if not title_ok(c["title"]):
             status, reason = "ignored", "not a Salesforce technical title"
-        elif not ea_title_ok(c["title"]):
+        elif ea_title_reason(c["title"], region):
+            status, reason = "ignored", ea_title_reason(c["title"], region)
+        elif not ea_title_ok(c["title"], region):
             status, reason = "ignored", "not a developer title (architect/manager/analyst/admin/onsite)"
         elif known_job(conn, c["ext_id"]):
             status, reason = "known", "already in Job Hunter"
@@ -201,7 +229,8 @@ def fresh_queue(conn, room) -> list:
     29 Dec: oldest-first with LIMIT 50 meant that after an outage (75 queued) the first runs took week-old cards and the
     25 newest were not even looked at; Akshay wants to be among the first applicants, so the freshest cards go first."""
     cutoff = (db.now() - timedelta(days=2)).replace(microsecond=0).isoformat()
-    rows = queued(conn, limit=50, since=cutoff, newest=True)
+    rows = [q for q in queued(conn, limit=50, since=cutoff, newest=True)
+            if not ea_title_reason(q.get("title"), q.get("region") or "")]   # cards queued before the 29 Dec filter
     return sorted(rows, key=lambda q: REGION_RANK.get(q.get("region"), 5))[:max(0, room)]
 
 
